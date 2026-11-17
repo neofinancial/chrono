@@ -23,10 +23,10 @@ CREATE TABLE IF NOT EXISTS chrono_tasks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_chrono_tasks_claim
-  ON chrono_tasks (kind, status, scheduled_at, priority, claimed_at);
+  ON chrono_tasks (kind, status, priority DESC, scheduled_at ASC, claimed_at);
 
 CREATE INDEX IF NOT EXISTS idx_chrono_tasks_cleanup
-  ON chrono_tasks (status, completed_at);
+  ON chrono_tasks (status, completed_at, id);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_chrono_tasks_idempotency
   ON chrono_tasks (idempotency_key)

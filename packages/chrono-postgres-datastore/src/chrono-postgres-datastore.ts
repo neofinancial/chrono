@@ -18,7 +18,6 @@ import {
   DELETE_BY_KEY_FORCE_QUERY,
   DELETE_BY_KEY_QUERY,
   FAIL_QUERY,
-  FIND_BY_IDEMPOTENCY_KEY_QUERY,
   RETRY_QUERY,
   SCHEDULE_QUERY,
 } from './queries';
@@ -66,7 +65,10 @@ export class ChronoPostgresDatastore<TaskMapping extends TaskMappingBase>
 {
   private config: ResolvedConfig;
   private pool: Pool | undefined;
-  private poolResolvers: Array<(pool: Pool) => void> = [];
+  private poolWaiters: Array<{
+    resolve: (pool: Pool) => void;
+    timeout: ReturnType<typeof setTimeout>;
+  }> = [];
   private lastCleanupTime: Date = new Date(0);
 
   constructor(config?: ChronoPostgresDatastoreConfig) {
@@ -93,9 +95,10 @@ export class ChronoPostgresDatastore<TaskMapping extends TaskMappingBase>
     this.pool = pool;
 
     // Resolve any pending operations waiting for the pool
-    const resolvers = this.poolResolvers.splice(0);
-    for (const resolve of resolvers) {
-      resolve(pool);
+    const waiters = this.poolWaiters.splice(0);
+    for (const waiter of waiters) {
+      clearTimeout(waiter.timeout);
+      waiter.resolve(pool);
     }
   }
 
@@ -109,12 +112,16 @@ export class ChronoPostgresDatastore<TaskMapping extends TaskMappingBase>
       return this.pool;
     }
 
-    const initPromise = new Promise<Pool>((resolve) => {
-      this.poolResolvers.push(resolve);
-    });
-
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      setTimeout(() => {
+    return new Promise<Pool>((resolve, reject) => {
+      const waiter = {
+        resolve,
+        timeout: undefined as unknown as ReturnType<typeof setTimeout>,
+      };
+      waiter.timeout = setTimeout(() => {
+        const index = this.poolWaiters.indexOf(waiter);
+        if (index !== -1) {
+          this.poolWaiters.splice(index, 1);
+        }
         reject(
           new Error(
             `ChronoPostgresDatastore initialization timeout: datastore was not initialized within ${this.config.initializationTimeoutMs}ms. ` +
@@ -122,9 +129,8 @@ export class ChronoPostgresDatastore<TaskMapping extends TaskMappingBase>
           ),
         );
       }, this.config.initializationTimeoutMs);
+      this.poolWaiters.push(waiter);
     });
-
-    return Promise.race([initPromise, timeoutPromise]);
   }
 
   /**
@@ -156,37 +162,11 @@ export class ChronoPostgresDatastore<TaskMapping extends TaskMappingBase>
       0,
     ];
 
-    try {
-      const result = await queryable.query<ChronoTaskRow>(SCHEDULE_QUERY, values);
-      const row = result.rows[0];
-      if (!row) {
-        throw new Error('Failed to insert task: no row returned');
-      }
-      return this.toTask<TaskKind>(row);
-    } catch (error) {
-      return this.handleScheduleError<TaskKind>(error, input.idempotencyKey, queryable);
-    }
-  }
-
-  private async handleScheduleError<TaskKind extends keyof TaskMapping>(
-    error: unknown,
-    idempotencyKey: string | undefined,
-    queryable: Pool | PoolClient,
-  ): Promise<Task<TaskKind, TaskMapping[TaskKind]>> {
-    const isIdempotencyConflict = this.isUniqueViolation(error) && idempotencyKey;
-    if (!isIdempotencyConflict) {
-      throw error;
-    }
-
-    const result = await queryable.query<ChronoTaskRow>(FIND_BY_IDEMPOTENCY_KEY_QUERY, [idempotencyKey]);
+    const result = await queryable.query<ChronoTaskRow>(SCHEDULE_QUERY, values);
     const row = result.rows[0];
-
     if (!row) {
-      throw new Error(
-        `Failed to find existing task with idempotency key ${idempotencyKey} despite unique constraint error`,
-      );
+      throw new Error('Failed to insert task: no row returned');
     }
-
     return this.toTask<TaskKind>(row);
   }
 
@@ -305,15 +285,6 @@ export class ChronoPostgresDatastore<TaskMapping extends TaskMappingBase>
   }
 
   /**
-   * Checks if an error is a PostgreSQL unique constraint violation.
-   */
-  private isUniqueViolation(error: unknown): boolean {
-    const PG_UNIQUE_VIOLATION = '23505';
-    const isErrorObject = typeof error === 'object' && error !== null;
-    return isErrorObject && 'code' in error && error.code === PG_UNIQUE_VIOLATION;
-  }
-
-  /**
    * Converts a database row to a Task object.
    */
   private toTask<TaskKind extends keyof TaskMapping>(row: ChronoTaskRow): Task<TaskKind, TaskMapping[TaskKind]> {
@@ -362,7 +333,10 @@ export class ChronoPostgresDatastore<TaskMapping extends TaskMappingBase>
 
     const cutoffDate = new Date(Date.now() - this.config.completedDocumentTTLSeconds * 1000);
 
-    // Single atomic query: DELETE with LIMIT via subquery
-    await pool.query(CLEANUP_QUERY, [TaskStatus.COMPLETED, cutoffDate, this.config.cleanupBatchSize]);
+    let deletedCount: number;
+    do {
+      const result = await pool.query(CLEANUP_QUERY, [TaskStatus.COMPLETED, cutoffDate, this.config.cleanupBatchSize]);
+      deletedCount = result.rowCount ?? 0;
+    } while (deletedCount === this.config.cleanupBatchSize);
   }
 }

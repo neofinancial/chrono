@@ -8,11 +8,9 @@ export const SCHEDULE_QUERY = `
     kind, status, data, priority, idempotency_key,
     original_schedule_date, scheduled_at, retry_count
   ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+  ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL
+  DO UPDATE SET idempotency_key = EXCLUDED.idempotency_key
   RETURNING *
-`;
-
-export const FIND_BY_IDEMPOTENCY_KEY_QUERY = `
-  SELECT * FROM chrono_tasks WHERE idempotency_key = $1
 `;
 
 export const CLAIM_QUERY = `
@@ -79,12 +77,17 @@ export const DELETE_BY_KEY_FORCE_QUERY = `
   RETURNING *
 `;
 
-// Cleanup: delete old completed tasks with limit
+// Cleanup: lock and delete one deterministic batch without overlapping concurrent cleaners
 export const CLEANUP_QUERY = `
-  DELETE FROM chrono_tasks
-  WHERE id IN (
-    SELECT id FROM chrono_tasks
+  WITH candidates AS (
+    SELECT id
+    FROM chrono_tasks
     WHERE status = $1 AND completed_at < $2
+    ORDER BY completed_at ASC, id ASC
     LIMIT $3
+    FOR UPDATE SKIP LOCKED
   )
+  DELETE FROM chrono_tasks AS tasks
+  USING candidates
+  WHERE tasks.id = candidates.id
 `;

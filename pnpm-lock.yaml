@@ -85,6 +85,28 @@ importers:
         specifier: ^8.11.0
         version: 8.23.1
 
+  utils/chrono-load-tester:
+    dependencies:
+      '@neofinancial/chrono':
+        specifier: workspace:*
+        version: link:../../packages/chrono-core
+      '@neofinancial/chrono-mongo-datastore':
+        specifier: workspace:*
+        version: link:../../packages/chrono-mongo-datastore
+      '@neofinancial/chrono-postgres-datastore':
+        specifier: workspace:*
+        version: link:../../packages/chrono-postgres-datastore
+      mongodb:
+        specifier: ^6
+        version: 6.15.0
+      pg:
+        specifier: ^8.13.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: ^8.11.0
+        version: 8.23.1
+
 packages:
 
   '@babel/generator@8.0.0-rc.3':

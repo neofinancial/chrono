@@ -8,6 +8,10 @@ import type { ChronoTaskRow } from '../src/types';
 
 const DATABASE_URL = process.env.DATABASE_URL;
 
+if (process.env.CI && !DATABASE_URL) {
+  throw new Error('DATABASE_URL is required to run PostgreSQL datastore tests in CI');
+}
+
 type TaskMapping = {
   test: { value: string };
   other: { data: number };
@@ -63,6 +67,20 @@ describe.skipIf(!DATABASE_URL)('ChronoPostgresDatastore', () => {
       const task = await schedulePromise;
       expect(task.id).toBeDefined();
       expect(task.data).toEqual({ value: 'deferred' });
+    });
+
+    test('removes initialization waiters after timeout', async () => {
+      const ds = new ChronoPostgresDatastore<TaskMapping>({ initializationTimeoutMs: 5 });
+
+      await expect(
+        ds.schedule({
+          kind: 'test',
+          data: { value: 'timeout' },
+          when: new Date(),
+        }),
+      ).rejects.toThrow('initialization timeout');
+
+      expect((ds as unknown as { poolWaiters: unknown[] }).poolWaiters).toHaveLength(0);
     });
   });
 
@@ -175,6 +193,33 @@ describe.skipIf(!DATABASE_URL)('ChronoPostgresDatastore', () => {
       expect(taskId).toBeDefined();
       const result = await pool.query('SELECT * FROM chrono_tasks WHERE id = $1', [taskId]);
       expect(result.rows.length).toBe(0);
+    });
+
+    test('keeps external transaction usable after an idempotency conflict', async () => {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const first = await dataStore.schedule({
+          kind: 'test',
+          data: { value: 'first' },
+          when: new Date(),
+          idempotencyKey: 'transaction-idempotency-key',
+          datastoreOptions: { client },
+        });
+        const duplicate = await dataStore.schedule({
+          kind: 'test',
+          data: { value: 'duplicate' },
+          when: new Date(),
+          idempotencyKey: 'transaction-idempotency-key',
+          datastoreOptions: { client },
+        });
+
+        expect(duplicate.id).toBe(first.id);
+        await expect(client.query('SELECT 1')).resolves.toMatchObject({ rowCount: 1 });
+        await client.query('ROLLBACK');
+      } finally {
+        client.release();
+      }
     });
   });
 
@@ -660,7 +705,7 @@ describe.skipIf(!DATABASE_URL)('ChronoPostgresDatastore', () => {
       expect(result2.rows.length).toBe(1);
     });
 
-    test('respects batch size limit', async () => {
+    test('drains cleanup backlog in configured batch sizes', async () => {
       const ds = await createDataStoreWithConfig({
         completedDocumentTTLSeconds: 1,
         cleanupIntervalSeconds: 0,
@@ -689,7 +734,7 @@ describe.skipIf(!DATABASE_URL)('ChronoPostgresDatastore', () => {
       await waitForCleanup();
 
       const result = await pool.query('SELECT COUNT(*) as count FROM chrono_tasks');
-      expect(Number(result.rows[0].count)).toBe(2); // Only 2 deleted (batch size), 2 remain
+      expect(Number(result.rows[0].count)).toBe(0);
     });
 
     test('calls onCleanupError callback on failure', async () => {
