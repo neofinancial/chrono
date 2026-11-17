@@ -6,9 +6,16 @@ import {
   ProcessorEvents,
   type RegisterTaskHandlerResponse,
   type Task,
+  TaskStatus,
 } from '@neofinancial/chrono';
 import { ChronoMongoDatastore, type MongoDatastoreOptions } from '@neofinancial/chrono-mongo-datastore';
+import {
+  ChronoPostgresDatastore,
+  MIGRATION_UP_SQL,
+  type PostgresDatastoreOptions,
+} from '@neofinancial/chrono-postgres-datastore';
 import { MongoClient } from 'mongodb';
+import { Pool } from 'pg';
 
 import { LatencyMetrics } from './latency-metrics.js';
 import { TimedDatastore } from './timed-datastore.js';
@@ -27,10 +34,15 @@ type PriorityTaskData = {
   priority: number;
 };
 
+type LifecycleTaskData = {
+  operation: string;
+};
+
 type LoadTaskMapping = {
   load: LoadTaskData;
   idempotency: IdempotencyTaskData;
   priority: PriorityTaskData;
+  lifecycle: LifecycleTaskData;
 };
 
 type Config = {
@@ -55,7 +67,10 @@ type Metrics = {
   processingErrors: number;
 };
 
-const SCENARIO_NAMES = ['load', 'idempotency', 'priority'] as const;
+const DATASTORE_NAMES = ['mongo', 'postgres'] as const;
+type DatastoreName = (typeof DATASTORE_NAMES)[number];
+
+const SCENARIO_NAMES = ['load', 'idempotency', 'priority', 'lifecycle'] as const;
 type ScenarioName = (typeof SCENARIO_NAMES)[number];
 
 const DEFAULTS: Config = {
@@ -92,6 +107,14 @@ function loadConfig(): Config {
     seed: integerFromEnvironment('SEED', DEFAULTS.seed, 1, 2_147_483_646),
     timeoutMs: integerFromEnvironment('TIMEOUT_MS', DEFAULTS.timeoutMs, 1_000, 3_600_000),
   };
+}
+
+function selectedDatastore(): DatastoreName {
+  const selected = process.env.DATASTORE ?? 'mongo';
+  if (!DATASTORE_NAMES.includes(selected as DatastoreName)) {
+    throw new Error(`unknown datastore "${selected}"; expected ${DATASTORE_NAMES.join(' or ')}`);
+  }
+  return selected as DatastoreName;
 }
 
 function seededRandom(seed: number): () => number {
@@ -172,8 +195,8 @@ function processorConfiguration(maxConcurrency: number) {
   };
 }
 
-async function scheduleTasks(
-  chrono: Chrono<LoadTaskMapping, MongoDatastoreOptions>,
+async function scheduleTasks<DatastoreOptions>(
+  chrono: Chrono<LoadTaskMapping, DatastoreOptions>,
   tasks: LoadTaskData[],
 ): Promise<string[]> {
   const taskIds: string[] = [];
@@ -196,14 +219,14 @@ async function scheduleTasks(
   return taskIds;
 }
 
-async function runIdempotencyScenario(
-  datastore: Datastore<LoadTaskMapping, MongoDatastoreOptions>,
+async function runIdempotencyScenario<DatastoreOptions>(
+  datastore: Datastore<LoadTaskMapping, DatastoreOptions>,
   timeoutMs: number,
   latencyMetrics: LatencyMetrics,
 ) {
   const keyCount = 100;
   const schedulesPerKey = 5;
-  const scheduler = new Chrono<LoadTaskMapping, MongoDatastoreOptions>(datastore);
+  const scheduler = new Chrono<LoadTaskMapping, DatastoreOptions>(datastore);
   const requests = Array.from({ length: keyCount }, (_, logicalId) =>
     Array.from({ length: schedulesPerKey }, () => ({
       kind: 'idempotency' as const,
@@ -217,7 +240,7 @@ async function runIdempotencyScenario(
   const effects = new Map<number, number>();
   let completed = 0;
 
-  const worker = new Chrono<LoadTaskMapping, MongoDatastoreOptions>(datastore);
+  const worker = new Chrono<LoadTaskMapping, DatastoreOptions>(datastore);
   const processor = worker.registerTaskHandler({
     kind: 'idempotency',
     handler: async (task) => {
@@ -257,15 +280,15 @@ async function runIdempotencyScenario(
   };
 }
 
-async function runPriorityScenario(
-  datastore: Datastore<LoadTaskMapping, MongoDatastoreOptions>,
+async function runPriorityScenario<DatastoreOptions>(
+  datastore: Datastore<LoadTaskMapping, DatastoreOptions>,
   timeoutMs: number,
   latencyMetrics: LatencyMetrics,
 ) {
   const expectedOrder = [5, 4, 3, 2, 1];
   const schedulingOrder = [1, 2, 3, 4, 5];
   const baseScheduleTime = Date.now() - 10_000;
-  const scheduler = new Chrono<LoadTaskMapping, MongoDatastoreOptions>(datastore);
+  const scheduler = new Chrono<LoadTaskMapping, DatastoreOptions>(datastore);
   const scheduled = await Promise.all(
     schedulingOrder.map((priority) =>
       scheduler.scheduleTask({
@@ -279,7 +302,7 @@ async function runPriorityScenario(
 
   const observedOrder: number[] = [];
   let completed = 0;
-  const worker = new Chrono<LoadTaskMapping, MongoDatastoreOptions>(datastore);
+  const worker = new Chrono<LoadTaskMapping, DatastoreOptions>(datastore);
   const processor = worker.registerTaskHandler({
     kind: 'priority',
     handler: async (task) => {
@@ -315,8 +338,87 @@ async function runPriorityScenario(
   };
 }
 
-async function runLoadScenario(
-  datastore: Datastore<LoadTaskMapping, MongoDatastoreOptions>,
+async function runLifecycleScenario<DatastoreOptions>(
+  datastore: Datastore<LoadTaskMapping, DatastoreOptions>,
+  latencyMetrics: LatencyMetrics,
+) {
+  const violations: string[] = [];
+  const schedule = (operation: string, when = new Date(Date.now() - 1_000)) =>
+    datastore.schedule({
+      kind: 'lifecycle',
+      when,
+      data: { operation },
+      idempotencyKey: `chrono-load-lifecycle-${operation}`,
+    });
+
+  const future = await schedule('future', new Date(Date.now() + 60_000));
+  const earlyClaim = await datastore.claim({ kind: 'lifecycle', claimStaleTimeoutMs: 60_000 });
+  if (earlyClaim !== undefined) {
+    violations.push(`future task ${future.id} was claimed before its scheduled time`);
+  }
+  await datastore.delete(future.id);
+
+  const retryTask = await schedule('retry');
+  const firstClaim = await datastore.claim({ kind: 'lifecycle', claimStaleTimeoutMs: 60_000 });
+  if (firstClaim?.id !== retryTask.id || firstClaim.status !== TaskStatus.CLAIMED) {
+    violations.push('ready task was not claimed');
+  }
+  const duplicateClaim = await datastore.claim({ kind: 'lifecycle', claimStaleTimeoutMs: 60_000 });
+  if (duplicateClaim !== undefined) {
+    violations.push('non-stale claimed task was claimed twice');
+  }
+  const retried = await datastore.retry(retryTask.id, new Date(Date.now() + 60_000));
+  if (retried.status !== TaskStatus.PENDING || retried.retryCount !== 1) {
+    violations.push('retry did not restore pending state and increment retryCount');
+  }
+  await datastore.delete(retryTask.id);
+
+  const completedTask = await schedule('complete');
+  await datastore.claim({ kind: 'lifecycle', claimStaleTimeoutMs: 60_000 });
+  const completed = await datastore.complete(completedTask.id);
+  if (completed.status !== TaskStatus.COMPLETED) {
+    violations.push('complete did not persist completed status');
+  }
+  let nonForceDeleteRejected = false;
+  try {
+    await datastore.delete(completedTask.id);
+  } catch {
+    nonForceDeleteRejected = true;
+  }
+  if (!nonForceDeleteRejected) {
+    violations.push('completed task was deleted without force');
+  }
+  const forceDeleted = await datastore.delete(completedTask.id, { force: true });
+  if (forceDeleted?.id !== completedTask.id) {
+    violations.push('force delete did not return completed task');
+  }
+
+  const failedTask = await schedule('fail');
+  await datastore.claim({ kind: 'lifecycle', claimStaleTimeoutMs: 60_000 });
+  const failed = await datastore.fail(failedTask.id);
+  if (failed.status !== TaskStatus.FAILED) {
+    violations.push('fail did not persist failed status');
+  }
+  await datastore.delete({ kind: 'lifecycle', idempotencyKey: 'chrono-load-lifecycle-fail' }, { force: true });
+
+  return {
+    passed: violations.length === 0,
+    operationsChecked: [
+      'future scheduling',
+      'claim exclusivity',
+      'retry',
+      'complete',
+      'fail',
+      'delete',
+      'force delete',
+    ],
+    latenciesMs: latencyMetrics.summarize(),
+    violations,
+  };
+}
+
+async function runLoadScenario<DatastoreOptions>(
+  datastore: Datastore<LoadTaskMapping, DatastoreOptions>,
   config: Config,
   latencyMetrics: LatencyMetrics,
 ) {
@@ -336,7 +438,7 @@ async function runLoadScenario(
     completionErrors: 0,
     processingErrors: 0,
   };
-  const workers: Array<Chrono<LoadTaskMapping, MongoDatastoreOptions>> = [];
+  const workers: Array<Chrono<LoadTaskMapping, DatastoreOptions>> = [];
   const startedAt = Date.now();
 
   try {
@@ -360,7 +462,7 @@ async function runLoadScenario(
     };
 
     for (let worker = 0; worker < config.workerCount; worker += 1) {
-      const chrono = new Chrono<LoadTaskMapping, MongoDatastoreOptions>(datastore);
+      const chrono = new Chrono<LoadTaskMapping, DatastoreOptions>(datastore);
       const processor = chrono.registerTaskHandler({
         kind: 'load',
         handler,
@@ -381,7 +483,7 @@ async function runLoadScenario(
 
     await Promise.all(workers.map((worker) => worker.start()));
 
-    const scheduler = new Chrono<LoadTaskMapping, MongoDatastoreOptions>(datastore);
+    const scheduler = new Chrono<LoadTaskMapping, DatastoreOptions>(datastore);
     const taskIds = await scheduleTasks(scheduler, tasks);
     await waitForCompletion(metrics, config.taskCount, config.timeoutMs);
     await Promise.all(workers.map((worker) => worker.stop()));
@@ -442,7 +544,7 @@ function selectedScenarios(): ScenarioName[] | undefined {
   });
 
   if (values.help) {
-    console.log('Usage: chrono-load-tester [load|idempotency|priority|all]');
+    console.log('Usage: chrono-load-tester [load|idempotency|priority|lifecycle|all]');
     console.log('       chrono-load-tester --scenario <name>');
     return undefined;
   }
@@ -460,25 +562,51 @@ function selectedScenarios(): ScenarioName[] | undefined {
   return [selected as ScenarioName];
 }
 
-async function run(): Promise<void> {
-  const scenariosToRun = selectedScenarios();
-  if (!scenariosToRun) {
-    return;
+async function runScenarios<DatastoreOptions>(
+  datastoreName: DatastoreName,
+  rawDatastore: Datastore<LoadTaskMapping, DatastoreOptions>,
+  scenariosToRun: ScenarioName[],
+  config: Config,
+  backendLatencies?: LatencyMetrics,
+): Promise<void> {
+  const scenarioResults: Record<string, { passed: boolean }> = {};
+  for (const scenario of scenariosToRun) {
+    const latencies = new LatencyMetrics();
+    const datastore = new TimedDatastore<LoadTaskMapping, DatastoreOptions>(rawDatastore, latencies);
+    if (scenario === 'load') {
+      scenarioResults.load = await runLoadScenario(datastore, config, latencies);
+    } else if (scenario === 'idempotency') {
+      scenarioResults.idempotency = await runIdempotencyScenario(datastore, config.timeoutMs, latencies);
+    } else if (scenario === 'priority') {
+      scenarioResults.priority = await runPriorityScenario(datastore, config.timeoutMs, latencies);
+    } else {
+      scenarioResults.lifecycle = await runLifecycleScenario(datastore, latencies);
+    }
   }
 
-  const config = loadConfig();
-  const mongoLatencies = new LatencyMetrics();
+  const result = {
+    event: 'load-test-result',
+    datastore: datastoreName,
+    passed: Object.values(scenarioResults).every((scenario) => scenario.passed),
+    config,
+    scenarios: scenarioResults,
+    ...(backendLatencies ? { backendLatenciesMs: backendLatencies.summarize() } : {}),
+  };
+  console.log(JSON.stringify(result, null, 2));
+  if (!result.passed) process.exitCode = 1;
+}
+
+async function runMongo(scenariosToRun: ScenarioName[], config: Config): Promise<void> {
+  const backendLatencies = new LatencyMetrics();
   const client = new MongoClient(process.env.MONGO_URI ?? 'mongodb://127.0.0.1:27017', {
     monitorCommands: true,
   });
   client.on('commandSucceeded', (event) => {
-    mongoLatencies.record(`command.${event.commandName}`, event.duration);
+    backendLatencies.record(`command.${event.commandName}`, event.duration);
   });
   client.on('commandFailed', (event) => {
-    mongoLatencies.record(`command.${event.commandName}.failed`, event.duration);
+    backendLatencies.record(`command.${event.commandName}.failed`, event.duration);
   });
-
-  console.log(JSON.stringify({ event: 'load-test-start', scenarios: scenariosToRun, config }));
 
   try {
     await client.connect();
@@ -489,31 +617,42 @@ async function run(): Promise<void> {
     const database = client.db('chronoLoadTest');
     await rawDatastore.initialize(database);
     await database.collection('chrono-load-test-tasks').deleteMany({});
-
-    const scenarioResults: Record<string, { passed: boolean }> = {};
-    for (const scenario of scenariosToRun) {
-      const latencies = new LatencyMetrics();
-      const datastore = new TimedDatastore<LoadTaskMapping, MongoDatastoreOptions>(rawDatastore, latencies);
-      if (scenario === 'load') {
-        scenarioResults.load = await runLoadScenario(datastore, config, latencies);
-      } else if (scenario === 'idempotency') {
-        scenarioResults.idempotency = await runIdempotencyScenario(datastore, config.timeoutMs, latencies);
-      } else {
-        scenarioResults.priority = await runPriorityScenario(datastore, config.timeoutMs, latencies);
-      }
-    }
-
-    const result = {
-      event: 'load-test-result',
-      passed: Object.values(scenarioResults).every((scenario) => scenario.passed),
-      config,
-      scenarios: scenarioResults,
-      mongoLatenciesMs: mongoLatencies.summarize(),
-    };
-    console.log(JSON.stringify(result, null, 2));
-    if (!result.passed) process.exitCode = 1;
+    await runScenarios<MongoDatastoreOptions>('mongo', rawDatastore, scenariosToRun, config, backendLatencies);
   } finally {
     await client.close();
+  }
+}
+
+async function runPostgres(scenariosToRun: ScenarioName[], config: Config): Promise<void> {
+  const pool = new Pool({
+    connectionString: process.env.POSTGRES_URL ?? 'postgresql://postgres@127.0.0.1:5432/chrono_load_test',
+  });
+
+  try {
+    await pool.query(MIGRATION_UP_SQL);
+    await pool.query('TRUNCATE TABLE chrono_tasks');
+    const rawDatastore = new ChronoPostgresDatastore<LoadTaskMapping>();
+    await rawDatastore.initialize(pool);
+    await runScenarios<PostgresDatastoreOptions>('postgres', rawDatastore, scenariosToRun, config);
+  } finally {
+    await pool.end();
+  }
+}
+
+async function run(): Promise<void> {
+  const scenariosToRun = selectedScenarios();
+  if (!scenariosToRun) {
+    return;
+  }
+
+  const config = loadConfig();
+  const datastore = selectedDatastore();
+  console.log(JSON.stringify({ event: 'load-test-start', datastore, scenarios: scenariosToRun, config }));
+
+  if (datastore === 'mongo') {
+    await runMongo(scenariosToRun, config);
+  } else {
+    await runPostgres(scenariosToRun, config);
   }
 }
 
