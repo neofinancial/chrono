@@ -7,6 +7,7 @@ A TypeScript task scheduling and processing system for reliable background job p
 ## Features
 
 - **Type-safe task processing** -- define strongly typed tasks and handlers
+- **Multi-kind processors** -- claim and dispatch multiple task kinds from a single shared processor loop to reduce polling overhead
 - **Flexible scheduling** -- schedule tasks for immediate or future execution
 - **Configurable retry strategies** -- none, fixed, linear, and exponential backoff with optional jitter
 - **Idempotency support** -- prevent duplicate task processing with idempotency keys
@@ -57,18 +58,15 @@ const datastore = /* your datastore instance */;
 // Initialize Chrono
 const chrono = new Chrono<TaskMapping, DatastoreOptions>(datastore);
 
-// Register task handlers
+// Register task handlers on a shared multi-kind processor
 chrono.registerTaskHandler({
-  kind: "send-email",
-  handler: async (task) => {
-    console.log(`Sending email to ${task.data.to}: "${task.data.subject}"`);
-  },
-});
-
-chrono.registerTaskHandler({
-  kind: "process-payment",
-  handler: async (task) => {
-    console.log(`Processing $${task.data.amount} for user ${task.data.userId}`);
+  handlers: {
+    "send-email": async (task) => {
+      console.log(`Sending email to ${task.data.to}: "${task.data.subject}"`);
+    },
+    "process-payment": async (task) => {
+      console.log(`Processing $${task.data.amount} for user ${task.data.userId}`);
+    },
   },
 });
 
@@ -170,14 +168,16 @@ Delay doubles each retry with an optional cap and jitter.
 }
 ```
 
-## Processor Configuration
+## Registering Task Handlers & Processor Configuration
 
-Each task handler runs on a processor that polls the datastore for tasks. Configure processor behavior via `processorConfiguration`:
+Register one or more task kinds on a processor using `{ handlers }`. The keys of `handlers` determine which task kinds the processor claims and dispatches. Sharing one processor across multiple related task kinds reduces datastore polling loops and shares concurrency, retry, and backoff configuration:
 
 ```typescript
 chrono.registerTaskHandler({
-  kind: "send-email",
-  handler: async (task) => { /* ... */ },
+  handlers: {
+    "send-email": async (task) => { /* task.data is typed for "send-email" */ },
+    "send-sms": async (task) => { /* task.data is typed for "send-sms" */ },
+  },
   processorConfiguration: {
     maxConcurrency: 5,
     claimIntervalMs: 100,
@@ -186,6 +186,22 @@ chrono.registerTaskHandler({
   },
 });
 ```
+
+To isolate a task kind onto its own processor (for example, with different concurrency or timeout settings), register it in its own `registerTaskHandler` call with a single entry in `handlers`:
+
+```typescript
+chrono.registerTaskHandler({
+  handlers: {
+    "process-payment": async (task) => { /* ... */ },
+  },
+  processorConfiguration: {
+    maxConcurrency: 1,
+    taskHandlerTimeoutMs: 60_000,
+  },
+});
+```
+
+> **Note:** Each task kind can only be registered once. Passing an empty `handlers` object or registering a duplicate kind throws an error. The single-kind `{ kind, handler }` overload remains supported for backwards compatibility and is marked `@deprecated`.
 
 ### Options
 
@@ -230,8 +246,9 @@ Each call to `registerTaskHandler` returns a processor event emitter. Listen for
 import { ProcessorEvents } from "@neofinancial/chrono";
 
 const processor = chrono.registerTaskHandler({
-  kind: "send-email",
-  handler: async (task) => { /* ... */ },
+  handlers: {
+    "send-email": async (task) => { /* ... */ },
+  },
 });
 
 processor.on(ProcessorEvents.TASK_COMPLETED, ({ task, completedAt, startedAt }) => {
@@ -266,8 +283,9 @@ const myPlugin: ChronoPlugin<TaskMapping, DatastoreOptions> = {
   register(context: PluginRegistrationContext<TaskMapping, DatastoreOptions>) {
     // Access Chrono methods via context.chrono
     context.chrono.registerTaskHandler({
-      kind: "cleanup",
-      handler: async (task) => { /* ... */ },
+      handlers: {
+        cleanup: async (task) => { /* ... */ },
+      },
     });
 
     // Register lifecycle hooks
@@ -313,7 +331,7 @@ The `onStart` and `onStop` hook handlers receive a `PluginLifecycleContext` with
 
 - `getRegisteredTaskKinds()` -- returns all registered task kinds
 - `getDatastore()` -- returns the datastore instance
-- `getProcessorEvents(kind)` -- returns the event emitter for a processor
+- `getProcessorEvents(kind)` -- returns a per-kind filtered event emitter for the processor handling `kind` (even when multiple kinds share a single multi-kind processor)
 
 ## Datastore Interface
 
@@ -325,10 +343,10 @@ import type { Datastore } from "@neofinancial/chrono";
 interface Datastore<TaskMapping, DatastoreOptions> {
   schedule(input): Promise<Task>;     // Create a new task
   delete(key, options?): Promise<Task | undefined>; // Delete by ID or idempotency key
-  claim(input): Promise<Task | undefined>;  // Claim the next available task for processing
-  retry(taskId, retryAt): Promise<Task>;    // Reschedule a failed task for retry
-  complete(taskId): Promise<Task>;          // Mark a task as completed
-  fail(taskId): Promise<Task>;             // Mark a task as permanently failed
+  claim(input): Promise<TaskForMapping | undefined>; // Claim next available task for `kinds` (deprecated `{ kind }` overload also supported)
+  retry(taskId, retryAt): Promise<TaskForMapping>;   // Reschedule a failed task for retry
+  complete(taskId): Promise<TaskForMapping>;         // Mark a task as completed
+  fail(taskId): Promise<TaskForMapping>;             // Mark a task as permanently failed
 }
 ```
 
@@ -347,7 +365,7 @@ See the existing implementations for reference:
 | `use` | `use(plugin): API` | Register a plugin (must be called before `start()`) |
 | `start` | `start(): Promise<void>` | Start all processors and execute plugin start hooks |
 | `stop` | `stop(): Promise<void>` | Execute plugin stop hooks and stop all processors |
-| `registerTaskHandler` | `registerTaskHandler(input): EventEmitter` | Register a handler for a task kind; returns the processor event emitter |
+| `registerTaskHandler` | `registerTaskHandler(input): EventEmitter` | Register handlers for one or more task kinds (`{ handlers }` or deprecated `{ kind, handler }`); returns the processor event emitter |
 | `scheduleTask` | `scheduleTask(input): Promise<Task>` | Schedule a task for processing |
 | `deleteTask` | `deleteTask(taskId): Promise<Task \| undefined>` | Delete a task by ID |
 
@@ -368,12 +386,18 @@ See the existing implementations for reference:
 | `ChronoHandlerRegistrar` | Interface | Narrow interface exposing only `registerTaskHandler()` -- use to type consumer dependencies |
 | `Datastore` | Interface | Datastore interface for custom implementations |
 | `Task` | Type | Task document type |
+| `TaskForMapping` | Type | Discriminated union of `Task<K, TaskMapping[K]>` across one or more task kinds |
 | `TaskMappingBase` | Type | Base type constraint for task mappings |
+| `TaskHandler` | Type | Typed handler function for a single task kind |
+| `TaskHandlerMap` | Type | Mapped object of task kinds to their typed `TaskHandler` functions |
 | `ScheduleTaskInput` | Type | Input type for `scheduleTask()` |
-| `RegisterTaskHandlerInput` | Type | Input type for `registerTaskHandler()` |
+| `RegisterMultiTaskHandlerInput` | Type | Primary multi-kind input type for `registerTaskHandler()` (`{ handlers }`) |
+| `RegisterTaskHandlerInput` | Type | Legacy single-kind input type for `registerTaskHandler()` (`@deprecated`) |
 | `RegisterTaskHandlerResponse` | Type | Return type of `registerTaskHandler()` |
 | `ScheduleInput` | Type | Datastore-level schedule input |
-| `ClaimTaskInput` | Type | Datastore-level claim input |
+| `ClaimMultiTaskInput` | Type | Primary multi-kind datastore claim input (`{ kinds, claimStaleTimeoutMs }`) |
+| `ClaimSingleTaskInput` | Type | Legacy single-kind datastore claim input (`{ kind, claimStaleTimeoutMs }`, `@deprecated`) |
+| `ClaimTaskInput` | Type | Union of `ClaimMultiTaskInput` and `ClaimSingleTaskInput` |
 | `DeleteInput` | Type | Datastore-level delete input |
 | `DeleteOptions` | Type | Datastore-level delete options |
 | `DeleteByIdempotencyKeyInput` | Type | Datastore-level delete by idempotency key input |

@@ -1,6 +1,6 @@
 {
   "name": "@neofinancial/chrono",
-  "version": "0.7.1",
+  "version": "0.9.0",
   "description": "Core package for Chrono task scheduling system",
   "engines": {
     "node": ">=22.22.1",
