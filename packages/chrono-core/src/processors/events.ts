@@ -1,4 +1,4 @@
-import type { Task, TaskMappingBase } from '..';
+import type { TaskForMapping, TaskMappingBase } from '..';
 
 export const ProcessorEvents = {
   /** A task has been claimed by the running processor for handling */
@@ -18,16 +18,16 @@ export const ProcessorEvents = {
 export type ProcessorEvents = (typeof ProcessorEvents)[keyof typeof ProcessorEvents];
 
 export type ProcessorEventsMap<TaskKind extends keyof TaskMapping, TaskMapping extends TaskMappingBase> = {
-  [ProcessorEvents.TASK_CLAIMED]: [{ task: Task<TaskKind, TaskMapping[TaskKind]>; claimedAt: Date }];
+  [ProcessorEvents.TASK_CLAIMED]: [{ task: TaskForMapping<TaskMapping, TaskKind>; claimedAt: Date }];
   [ProcessorEvents.TASK_COMPLETED]: [
-    { task: Task<TaskKind, TaskMapping[TaskKind]>; completedAt: Date; startedAt: Date },
+    { task: TaskForMapping<TaskMapping, TaskKind>; completedAt: Date; startedAt: Date },
   ];
   [ProcessorEvents.TASK_RETRY_SCHEDULED]: [
-    { task: Task<TaskKind, TaskMapping[TaskKind]>; error: unknown; retryScheduledAt: Date; errorAt: Date },
+    { task: TaskForMapping<TaskMapping, TaskKind>; error: unknown; retryScheduledAt: Date; errorAt: Date },
   ];
-  [ProcessorEvents.TASK_FAILED]: [{ task: Task<TaskKind, TaskMapping[TaskKind]>; error: unknown; failedAt: Date }];
+  [ProcessorEvents.TASK_FAILED]: [{ task: TaskForMapping<TaskMapping, TaskKind>; error: unknown; failedAt: Date }];
   [ProcessorEvents.TASK_COMPLETION_FAILURE]: [
-    { task: Task<TaskKind, TaskMapping[TaskKind]>; error: unknown; failedAt: Date },
+    { task: TaskForMapping<TaskMapping, TaskKind>; error: unknown; failedAt: Date },
   ];
   [ProcessorEvents.UNKNOWN_PROCESSING_ERROR]: [{ error: unknown; timestamp: Date }];
 };

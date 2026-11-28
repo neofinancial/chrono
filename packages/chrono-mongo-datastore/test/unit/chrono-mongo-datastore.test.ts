@@ -10,6 +10,15 @@ type TaskMapping = {
   test: {
     test: string;
   };
+  sqs: {
+    queueUrl: string;
+  };
+  sns: {
+    topicArn: string;
+  };
+  kafka: {
+    topic: string;
+  };
 };
 
 const TEST_DB_COLLECTION_NAME = 'test_tasks';
@@ -250,6 +259,84 @@ describe('ChronoMongoDatastore', () => {
       expect(claimedTasks.find((task) => task?.id === task2.id)).toEqual(
         expect.objectContaining({ id: task2.id, status: TaskStatus.CLAIMED }),
       );
+    });
+
+    test('should claim highest priority task across multiple kinds and ignore unlisted kinds', async () => {
+      const now = new Date(Date.now() - 1_000);
+      await dataStore.schedule({ kind: 'test', data: { test: 'unlisted' }, priority: 100, when: now });
+      const sqsTask = await dataStore.schedule({ kind: 'sqs', data: { queueUrl: 'q1' }, priority: 1, when: now });
+      const kafkaTask = await dataStore.schedule({ kind: 'kafka', data: { topic: 't1' }, priority: 10, when: now });
+
+      const firstClaim = await dataStore.claim({
+        kinds: ['sqs', 'sns', 'kafka'],
+        claimStaleTimeoutMs: TEST_CLAIM_STALE_TIMEOUT_MS,
+      });
+      const secondClaim = await dataStore.claim({
+        kinds: ['sqs', 'sns', 'kafka'],
+        claimStaleTimeoutMs: TEST_CLAIM_STALE_TIMEOUT_MS,
+      });
+      const thirdClaim = await dataStore.claim({
+        kinds: ['sqs', 'sns', 'kafka'],
+        claimStaleTimeoutMs: TEST_CLAIM_STALE_TIMEOUT_MS,
+      });
+
+      expect(firstClaim).toEqual(
+        expect.objectContaining({ id: kafkaTask.id, kind: 'kafka', status: TaskStatus.CLAIMED }),
+      );
+      expect(secondClaim).toEqual(expect.objectContaining({ id: sqsTask.id, kind: 'sqs', status: TaskStatus.CLAIMED }));
+      expect(thirdClaim).toBeUndefined();
+    });
+
+    test('should recover stale claimed task across multiple kinds', async () => {
+      const now = new Date(Date.now() - 1_000);
+      const snsTask = await dataStore.schedule({ kind: 'sns', data: { topicArn: 'arn:1' }, priority: 1, when: now });
+
+      const initialClaim = await dataStore.claim({
+        kinds: ['sqs', 'sns'],
+        claimStaleTimeoutMs: TEST_CLAIM_STALE_TIMEOUT_MS,
+      });
+      expect(initialClaim?.id).toBe(snsTask.id);
+      expect(initialClaim?.claimedAt).toBeInstanceOf(Date);
+
+      const fakeTimer = vitest.useFakeTimers();
+      fakeTimer.setSystemTime(
+        new Date((initialClaim?.claimedAt?.getTime() ?? Date.now()) + TEST_CLAIM_STALE_TIMEOUT_MS + 1),
+      );
+
+      const reclaimed = await dataStore.claim({
+        kinds: ['sqs', 'sns'],
+        claimStaleTimeoutMs: TEST_CLAIM_STALE_TIMEOUT_MS,
+      });
+      fakeTimer.useRealTimers();
+
+      expect(reclaimed).toEqual(expect.objectContaining({ id: snsTask.id, kind: 'sns', status: TaskStatus.CLAIMED }));
+    });
+
+    test('should return undefined when claiming with an empty kinds array', async () => {
+      await dataStore.schedule(input);
+
+      const claimed = await dataStore.claim({
+        kinds: [],
+        claimStaleTimeoutMs: TEST_CLAIM_STALE_TIMEOUT_MS,
+      });
+
+      expect(claimed).toBeUndefined();
+    });
+
+    test('should claim matching task when kinds is a single-element array', async () => {
+      const sqsTask = await dataStore.schedule({
+        kind: 'sqs',
+        data: { queueUrl: 'q1' },
+        priority: 1,
+        when: new Date(Date.now() - 1_000),
+      });
+
+      const claimed = await dataStore.claim({
+        kinds: ['sqs'],
+        claimStaleTimeoutMs: TEST_CLAIM_STALE_TIMEOUT_MS,
+      });
+
+      expect(claimed).toEqual(expect.objectContaining({ id: sqsTask.id, kind: 'sqs', status: TaskStatus.CLAIMED }));
     });
   });
 

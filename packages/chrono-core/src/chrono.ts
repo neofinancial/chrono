@@ -4,13 +4,20 @@ import type { BackoffStrategyOptions } from './backoff-strategy';
 import type { Datastore, ScheduleInput, Task } from './datastore';
 import { ChronoEvents, type ChronoEventsMap } from './events';
 import type { ChronoPlugin } from './plugins';
-import { ChronoPluginContext } from './plugins/chrono-plugin-context';
+import { ChronoPluginContext, type ProcessorEventRouter } from './plugins/chrono-plugin-context';
 import { createProcessor, type Processor } from './processors';
 import type { ProcessorConfiguration } from './processors/create-processor';
 import type { ProcessorEventsMap } from './processors/events';
+import { typeSafeObjectKeys } from './utils/object-utils';
 import { promiseWithTimeout } from './utils/promise-utils';
 
 export type TaskMappingBase = Record<string, unknown>;
+
+export type TaskHandler<TaskKind, TaskData> = (task: Task<TaskKind, TaskData>) => Promise<void>;
+
+export type TaskHandlerMap<TaskKind extends Extract<keyof TaskMapping, string>, TaskMapping extends TaskMappingBase> = {
+  [K in TaskKind]: TaskHandler<K, TaskMapping[K]>;
+};
 
 export type ScheduleTaskInput<TaskKind, TaskData, DatastoreOptions> = ScheduleInput<
   TaskKind,
@@ -18,14 +25,29 @@ export type ScheduleTaskInput<TaskKind, TaskData, DatastoreOptions> = ScheduleIn
   DatastoreOptions
 >;
 
+/**
+ * @deprecated Prefer {@link RegisterMultiTaskHandlerInput} with `{ handlers }`.
+ */
 export type RegisterTaskHandlerInput<TaskKind, TaskData> = {
   /** The type of task */
   kind: TaskKind;
   /** The handler function to process the task */
-  handler: (task: Task<TaskKind, TaskData>) => Promise<void>;
+  handler: TaskHandler<TaskKind, TaskData>;
   /** The options for the backoff strategy to use when the task handler fails */
   backoffStrategyOptions?: BackoffStrategyOptions;
   /** The configuration for the processor to use when processing the task */
+  processorConfiguration?: ProcessorConfiguration;
+};
+
+export type RegisterMultiTaskHandlerInput<
+  TaskKind extends Extract<keyof TaskMapping, string>,
+  TaskMapping extends TaskMappingBase,
+> = {
+  /** Map of task kind to handler function */
+  handlers: TaskHandlerMap<TaskKind, TaskMapping>;
+  /** The options for the backoff strategy to use when a task handler fails */
+  backoffStrategyOptions?: BackoffStrategyOptions;
+  /** The configuration for the processor to use when processing the tasks */
   processorConfiguration?: ProcessorConfiguration;
 };
 
@@ -64,9 +86,38 @@ export interface ChronoTaskScheduler<TaskMapping extends TaskMappingBase, Datast
  * narrowly-typed outbox handlers without any casts.
  */
 export interface ChronoHandlerRegistrar<out TaskMapping extends TaskMappingBase> {
+  /**
+   * Register a single processor to handle one or more task kinds.
+   */
+  registerTaskHandler<TaskKind extends Extract<keyof TaskMapping, string>>(
+    input: RegisterMultiTaskHandlerInput<TaskKind, TaskMapping>,
+  ): RegisterTaskHandlerResponse<TaskKind, TaskMapping>;
+
+  /**
+   * Register a processor to handle a single task kind.
+   * @deprecated Use the `{ handlers }` overload instead.
+   */
   registerTaskHandler<TaskKind extends Extract<keyof TaskMapping, string>>(
     input: RegisterTaskHandlerInput<TaskKind, TaskMapping[TaskKind]>,
   ): RegisterTaskHandlerResponse<TaskKind, TaskMapping>;
+}
+
+function normalizeHandlerRegistration<
+  TaskKind extends Extract<keyof TaskMapping, string>,
+  TaskMapping extends TaskMappingBase,
+>(
+  input:
+    | RegisterMultiTaskHandlerInput<TaskKind, TaskMapping>
+    | RegisterTaskHandlerInput<TaskKind, TaskMapping[TaskKind]>,
+): Partial<TaskHandlerMap<TaskKind, TaskMapping>> {
+  if ('handlers' in input) {
+    return input.handlers;
+  }
+
+  const handlers: Partial<TaskHandlerMap<TaskKind, TaskMapping>> = {};
+  handlers[input.kind] = input.handler;
+
+  return handlers;
 }
 
 /**
@@ -80,6 +131,10 @@ export class Chrono<TaskMapping extends TaskMappingBase, DatastoreOptions>
 {
   private readonly datastore: Datastore<TaskMapping, DatastoreOptions>;
   private readonly processors: Map<keyof TaskMapping, Processor<keyof TaskMapping, TaskMapping>> = new Map();
+  private readonly processorEventRouters: WeakMap<
+    Processor<keyof TaskMapping, TaskMapping>,
+    ProcessorEventRouter<TaskMapping>
+  > = new WeakMap();
   private readonly pluginContexts: ChronoPluginContext<TaskMapping, DatastoreOptions>[] = [];
   private started = false;
 
@@ -102,7 +157,12 @@ export class Chrono<TaskMapping extends TaskMappingBase, DatastoreOptions>
       throw new Error(`Cannot register plugin "${plugin.name}" after Chrono has started`);
     }
 
-    const context = new ChronoPluginContext<TaskMapping, DatastoreOptions>(this, this.processors, this.datastore);
+    const context = new ChronoPluginContext<TaskMapping, DatastoreOptions>(
+      this,
+      this.processors,
+      this.datastore,
+      this.processorEventRouters,
+    );
 
     const api = plugin.register(context);
 
@@ -122,7 +182,7 @@ export class Chrono<TaskMapping extends TaskMappingBase, DatastoreOptions>
       await context.executeStartHooks();
     }
 
-    for (const processor of this.processors.values()) {
+    for (const processor of new Set(this.processors.values())) {
       await processor.start();
     }
 
@@ -135,7 +195,7 @@ export class Chrono<TaskMapping extends TaskMappingBase, DatastoreOptions>
       await context.executeStopHooks();
     }
 
-    const stopPromises = Array.from(this.processors.values()).map((processor) => processor.stop());
+    const stopPromises = Array.from(new Set(this.processors.values())).map((processor) => processor.stop());
 
     try {
       await promiseWithTimeout(Promise.all(stopPromises), this.exitTimeoutMs);
@@ -168,21 +228,42 @@ export class Chrono<TaskMapping extends TaskMappingBase, DatastoreOptions>
   }
 
   public registerTaskHandler<TaskKind extends Extract<keyof TaskMapping, string>>(
+    input: RegisterMultiTaskHandlerInput<TaskKind, TaskMapping>,
+  ): RegisterTaskHandlerResponse<TaskKind, TaskMapping>;
+  /**
+   * @deprecated Use the `{ handlers }` overload instead.
+   */
+  public registerTaskHandler<TaskKind extends Extract<keyof TaskMapping, string>>(
     input: RegisterTaskHandlerInput<TaskKind, TaskMapping[TaskKind]>,
+  ): RegisterTaskHandlerResponse<TaskKind, TaskMapping>;
+  public registerTaskHandler<TaskKind extends Extract<keyof TaskMapping, string>>(
+    input:
+      | RegisterMultiTaskHandlerInput<TaskKind, TaskMapping>
+      | RegisterTaskHandlerInput<TaskKind, TaskMapping[TaskKind]>,
   ): RegisterTaskHandlerResponse<TaskKind, TaskMapping> {
-    if (this.processors.has(input.kind)) {
-      throw new Error('Handler for task kind already exists');
+    const handlers = normalizeHandlerRegistration(input);
+    const kinds = typeSafeObjectKeys(handlers);
+
+    if (kinds.length === 0) {
+      throw new Error('At least one task kind must be provided');
+    }
+
+    for (const kind of kinds) {
+      if (this.processors.has(kind)) {
+        throw new Error('Handler for task kind already exists');
+      }
     }
 
     const processor = createProcessor({
-      kind: input.kind,
       datastore: this.datastore,
-      handler: input.handler,
+      handlers,
       backoffStrategyOptions: input.backoffStrategyOptions,
       configuration: input.processorConfiguration,
     });
 
-    this.processors.set(input.kind, processor);
+    for (const kind of kinds) {
+      this.processors.set(kind, processor);
+    }
 
     return processor;
   }
