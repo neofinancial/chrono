@@ -2,3 +2,6 @@ packages:
   - "packages/*"
   - "examples/*"
   - "utils/*"
+allowBuilds:
+  esbuild: false
+  mongodb-memory-server: false

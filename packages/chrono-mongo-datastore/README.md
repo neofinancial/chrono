@@ -47,7 +47,7 @@ const {
 
 ## Requirements
 
-- **Node.js** >= 20.18.3
+- **Node.js** >= 22.22.1
 - **MongoDB** >= 4.4
 - **@neofinancial/chrono** (peer dependency, version range as specified in package.json)
 - **mongodb** (installed as a dependency, version 6.x or compatible)
