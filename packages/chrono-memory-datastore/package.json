@@ -2,6 +2,9 @@
   "name": "@neofinancial/chrono-memory-datastore",
   "version": "0.1.0",
   "description": "",
+  "engines": {
+    "node": ">=22.22.1"
+  },
   "private": true,
   "main": "./build/index.cjs",
   "module": "./build/index.mjs",

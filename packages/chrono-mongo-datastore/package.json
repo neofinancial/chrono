@@ -2,6 +2,9 @@
   "name": "@neofinancial/chrono-mongo-datastore",
   "version": "0.7.1",
   "description": "MongoDB datastore implementation for Chrono task scheduling system",
+  "engines": {
+    "node": ">=22.22.1"
+  },
   "private": false,
   "publishConfig": {
     "access": "public"

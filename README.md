@@ -73,7 +73,7 @@ configuration, and larger runs.
 
 ### Prerequisites
 
-- Node.js >= 20.18.3
+- Node.js >= 22.22.1
 - [PNPM](https://pnpm.io/installation#using-corepack) (via Corepack)
 
 ### Build
