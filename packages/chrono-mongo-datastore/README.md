@@ -47,7 +47,7 @@ const {
 
 ## Requirements
 
-- **Node.js** >= 20.19.0
+- **Node.js** >= 22.22.1
 - **MongoDB** >= 4.4
 - **@neofinancial/chrono** (peer dependency, version range as specified in package.json)
 - **mongodb** `^6.0.0 || ^7.0.0` (peer dependency). Pass `initialize()` a `Db` from that same `mongodb` install so BSON types match. Avoid mixing `mongodb` v6 and v7 (BSON 6 and BSON 7) in the same application, including `ObjectId` values in task payloads, as driver 7 rejects BSON 6 values during `schedule()` serialization.
