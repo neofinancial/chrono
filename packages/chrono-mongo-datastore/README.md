@@ -79,18 +79,15 @@ await datastore.initialize(client.db("my-app"));
 // Initialize Chrono with the datastore
 const chrono = new Chrono<TaskMapping, MongoDatastoreOptions>(datastore);
 
-// Register task handlers
+// Register task handlers on a shared multi-kind processor
 chrono.registerTaskHandler({
-  kind: "send-email",
-  handler: async (task) => {
-    console.log(`Sending email to ${task.data.to}: "${task.data.subject}"`);
-  },
-});
-
-chrono.registerTaskHandler({
-  kind: "process-payment",
-  handler: async (task) => {
-    console.log(`Processing $${task.data.amount} for user ${task.data.userId}`);
+  handlers: {
+    "send-email": async (task) => {
+      console.log(`Sending email to ${task.data.to}: "${task.data.subject}"`);
+    },
+    "process-payment": async (task) => {
+      console.log(`Processing $${task.data.amount} for user ${task.data.userId}`);
+    },
   },
 });
 
@@ -190,7 +187,7 @@ await session.withTransaction(async () => {
 
 The datastore automatically creates three indexes when `initialize()` is called:
 
-**Claim index** -- partial compound index (ESR-ordered for active tasks only) for efficient task polling and claiming:
+**Claim index** -- partial compound index (ESR-ordered for active tasks only) for efficient single-kind and multi-kind `$in` task polling and claiming without blocking in-memory sorts:
 
 ```javascript
 { kind: 1, status: 1, priority: -1, scheduledAt: 1, claimedAt: 1 }
@@ -198,7 +195,7 @@ The datastore automatically creates three indexes when `initialize()` is called:
 // partialFilterExpression: { status: { $in: ["PENDING", "CLAIMED"] } }
 ```
 
-When upgrading from an earlier version, `initialize()` creates all expected indexes first and then automatically drops any unrecognized `chrono-*` indexes (such as the legacy `chrono-claim-document-index`), while leaving `_id_` and any non-`chrono-` custom indexes untouched.
+`claim()` accepts `{ kinds, claimStaleTimeoutMs }` (as well as the deprecated `{ kind, claimStaleTimeoutMs }` overload) and queries `kind: { $in: [...kinds] }` against this index. When upgrading from an earlier version, `initialize()` creates all expected indexes first and then automatically drops any unrecognized `chrono-*` indexes (such as the legacy `chrono-claim-document-index`), while leaving `_id_` and any non-`chrono-` custom indexes untouched.
 
 **Idempotency key index** -- unique sparse index for deduplication:
 
