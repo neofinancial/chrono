@@ -43,11 +43,11 @@
     "test": "NODE_ENV=test TZ=UTC vitest run"
   },
   "dependencies": {
-    "mongodb": "^6"
+    "mongodb": "^6.21.0"
   },
   "devDependencies": {
     "@neofinancial/chrono": "workspace:*",
-    "mongodb-memory-server": "^10.1.4"
+    "mongodb-memory-server": "^10.4.3"
   },
   "peerDependencies": {
     "@neofinancial/chrono": "workspace:*"
