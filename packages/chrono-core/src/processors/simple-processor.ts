@@ -1,8 +1,9 @@
 import { EventEmitter } from 'node:events';
 import { setTimeout } from 'node:timers/promises';
 import type { BackoffStrategy } from '../backoff-strategy';
-import type { TaskMappingBase } from '../chrono';
-import type { Datastore, Task } from '../datastore';
+import type { TaskHandlerMap, TaskMappingBase } from '../chrono';
+import type { Datastore, TaskForMapping } from '../datastore';
+import { typeSafeObjectKeys } from '../utils/object-utils';
 import { promiseWithTimeout } from '../utils/promise-utils';
 import { ProcessorEvents, type ProcessorEventsMap } from './events';
 import type { Processor } from './processor';
@@ -50,17 +51,33 @@ export class SimpleProcessor<
 {
   private config: SimpleProcessorConfiguration;
 
+  private readonly taskKinds: readonly TaskKind[];
+  private readonly handlers: Partial<TaskHandlerMap<TaskKind, TaskMapping>>;
+
   private exitChannels: EventEmitter<InternalProcessorEventsMap>[] = [];
   private stopRequested = false;
 
   constructor(
     private datastore: Datastore<TaskMapping, DatastoreOptions>,
-    private taskKind: TaskKind,
-    private handler: (task: Task<TaskKind, TaskMapping[TaskKind]>) => Promise<void>,
+    handlers: Partial<TaskHandlerMap<TaskKind, TaskMapping>>,
     private backOffStrategy: BackoffStrategy,
     config?: Partial<SimpleProcessorConfiguration>,
   ) {
     super();
+
+    const taskKinds = typeSafeObjectKeys(handlers);
+    if (taskKinds.length === 0) {
+      throw new Error('At least one task kind must be provided');
+    }
+
+    for (const kind of taskKinds) {
+      if (!handlers[kind]) {
+        throw new Error(`Missing handler for task kind "${kind}"`);
+      }
+    }
+
+    this.taskKinds = taskKinds;
+    this.handlers = { ...handlers };
 
     this.config = {
       ...DEFAULT_CONFIG,
@@ -132,8 +149,8 @@ export class SimpleProcessor<
   private async runProcessLoop(exitChannel: EventEmitter<InternalProcessorEventsMap>): Promise<void> {
     while (!this.stopRequested) {
       try {
-        const task = await this.datastore.claim({
-          kind: this.taskKind,
+        const task = await this.datastore.claim<TaskKind>({
+          kinds: this.taskKinds,
           claimStaleTimeoutMs: this.config.claimStaleTimeoutMs,
         });
 
@@ -171,12 +188,16 @@ export class SimpleProcessor<
    *
    * @param task The task to handle.
    */
-  private async handleTask(task: Task<TaskKind, TaskMapping[TaskKind]>) {
+  private async handleTask(task: TaskForMapping<TaskMapping, TaskKind>) {
     const startedAt = new Date();
     try {
-      await promiseWithTimeout(this.handler(task), this.config.taskHandlerTimeoutMs);
+      const handler = this.handlers[task.kind];
+      if (!handler) {
+        throw new Error(`No handler registered for task kind "${task.kind}"`);
+      }
+      await promiseWithTimeout(handler(task), this.config.taskHandlerTimeoutMs);
     } catch (error) {
-      await this.handleTaskError(task, error as Error);
+      await this.handleTaskError(task, error);
 
       return;
     }
@@ -198,7 +219,7 @@ export class SimpleProcessor<
     }
   }
 
-  private async handleTaskError(task: Task<TaskKind, TaskMapping[TaskKind]>, error: Error): Promise<void> {
+  private async handleTaskError(task: TaskForMapping<TaskMapping, TaskKind>, error: unknown): Promise<void> {
     const failedAt = new Date();
     if (task.retryCount >= this.config.taskHandlerMaxRetries) {
       // Mark the task as failed

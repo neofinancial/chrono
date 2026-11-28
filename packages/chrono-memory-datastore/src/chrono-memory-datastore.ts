@@ -1,10 +1,13 @@
 import {
+  type ClaimMultiTaskInput,
+  type ClaimSingleTaskInput,
   type ClaimTaskInput,
   type Datastore,
   type DeleteInput,
   type DeleteOptions,
   type ScheduleInput,
   type Task,
+  type TaskForMapping,
   type TaskMappingBase,
   TaskStatus,
 } from '@neofinancial/chrono';
@@ -102,34 +105,53 @@ export class ChronoMemoryDatastore<TaskMapping extends TaskMappingBase, MemoryDa
    * @param input The input to claim the task.
    * @returns The claimed task or undefined if no task is available.
    */
-  async claim<TaskKind extends keyof TaskMapping>(
+  claim<TaskKind extends Extract<keyof TaskMapping, string>>(
+    input: ClaimMultiTaskInput<TaskKind>,
+  ): Promise<TaskForMapping<TaskMapping, TaskKind> | undefined>;
+  /**
+   * @deprecated Use `{ kinds }` instead of `{ kind }`.
+   */
+  claim<TaskKind extends Extract<keyof TaskMapping, string>>(
+    input: ClaimSingleTaskInput<TaskKind>,
+  ): Promise<TaskForMapping<TaskMapping, TaskKind> | undefined>;
+  async claim<TaskKind extends Extract<keyof TaskMapping, string>>(
     input: ClaimTaskInput<TaskKind>,
-  ): Promise<Task<TaskKind, TaskMapping[TaskKind]> | undefined> {
+  ): Promise<TaskForMapping<TaskMapping, TaskKind> | undefined> {
+    const kinds: ReadonlySet<string> = new Set('kinds' in input ? input.kinds : [input.kind]);
+    if (kinds.size === 0) {
+      return undefined;
+    }
+
     const now = new Date();
 
-    const claimedTask = Array.from(this.store.values()).find((t) => {
-      if (t.kind === input.kind && t.status === TaskStatus.PENDING) {
-        return t;
+    const claimedTask = Array.from(this.store.values()).find((t): t is TaskForMapping<TaskMapping, TaskKind> => {
+      if (typeof t.kind !== 'string' || !kinds.has(t.kind)) {
+        return false;
+      }
+
+      if (t.status === TaskStatus.PENDING) {
+        return true;
       }
 
       if (
-        t.kind === input.kind &&
         t.status === TaskStatus.CLAIMED &&
-        t.claimedAt &&
+        t.claimedAt !== undefined &&
         t.claimedAt <= new Date(now.getTime() - input.claimStaleTimeoutMs)
       ) {
-        return t;
+        return true;
       }
 
-      return undefined;
+      return false;
     });
 
     if (claimedTask) {
       claimedTask.status = TaskStatus.CLAIMED;
       claimedTask.claimedAt = now;
 
-      return claimedTask as Task<TaskKind, TaskMapping[TaskKind]>;
+      return claimedTask;
     }
+
+    return undefined;
   }
 
   /**
@@ -141,9 +163,9 @@ export class ChronoMemoryDatastore<TaskMapping extends TaskMappingBase, MemoryDa
   async retry<TaskKind extends keyof TaskMapping>(
     taskId: string,
     retryAt: Date,
-  ): Promise<Task<TaskKind, TaskMapping[TaskKind]>> {
+  ): Promise<TaskForMapping<TaskMapping, TaskKind>> {
     const task = Array.from(this.store.values()).find(
-      (t): t is Task<TaskKind, TaskMapping[TaskKind]> => t.id === taskId && t.status === TaskStatus.CLAIMED,
+      (t): t is TaskForMapping<TaskMapping, TaskKind> => t.id === taskId && t.status === TaskStatus.CLAIMED,
     );
 
     if (task) {
@@ -165,9 +187,9 @@ export class ChronoMemoryDatastore<TaskMapping extends TaskMappingBase, MemoryDa
    * @param taskId The ID of the task to mark as completed.
    * @returns The task marked as completed.
    */
-  async complete<TaskKind extends keyof TaskMapping>(taskId: string): Promise<Task<TaskKind, TaskMapping[TaskKind]>> {
+  async complete<TaskKind extends keyof TaskMapping>(taskId: string): Promise<TaskForMapping<TaskMapping, TaskKind>> {
     const task = Array.from(this.store.values()).find(
-      (t): t is Task<TaskKind, TaskMapping[TaskKind]> => t.id === taskId,
+      (t): t is TaskForMapping<TaskMapping, TaskKind> => t.id === taskId,
     );
 
     const now = new Date();
@@ -189,9 +211,9 @@ export class ChronoMemoryDatastore<TaskMapping extends TaskMappingBase, MemoryDa
    * @param taskId The ID of the task to mark as failed.
    * @returns The task marked as failed.
    */
-  async fail<TaskKind extends keyof TaskMapping>(taskId: string): Promise<Task<TaskKind, TaskMapping[TaskKind]>> {
+  async fail<TaskKind extends keyof TaskMapping>(taskId: string): Promise<TaskForMapping<TaskMapping, TaskKind>> {
     const task = Array.from(this.store.values()).find(
-      (t): t is Task<TaskKind, TaskMapping[TaskKind]> => t.id === taskId,
+      (t): t is TaskForMapping<TaskMapping, TaskKind> => t.id === taskId,
     );
 
     if (task) {

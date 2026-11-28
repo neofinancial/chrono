@@ -4,6 +4,8 @@ import { mock } from 'vitest-mock-extended';
 import { Chrono } from '../../src/chrono';
 import type { Datastore } from '../../src/datastore';
 import type { ChronoPlugin } from '../../src/plugins';
+import { ProcessorEvents } from '../../src/processors';
+import { defineTaskFactory } from '../factories/task.factory';
 
 type TaskData = { someField: number };
 type TaskMapping = {
@@ -246,6 +248,159 @@ describe('Plugins (integration)', () => {
       };
 
       expect(() => chrono.use(plugin)).toThrow('Handler for task kind already exists');
+    });
+
+    test('getProcessorEvents returns kind-filtered emitters for multi-kind processors to avoid duplicate firing', async () => {
+      const testTaskFactory = defineTaskFactory<TaskMapping, 'test-task'>('test-task', { someField: 1 });
+      const pluginTaskFactory = defineTaskFactory<TaskMapping, 'plugin-task'>('plugin-task', { someField: 2 });
+
+      const sharedProcessor = chrono.registerTaskHandler({
+        handlers: {
+          'test-task': vitest.fn(),
+          'plugin-task': vitest.fn(),
+        },
+        processorConfiguration: {
+          claimIntervalMs: 10,
+          idleIntervalMs: 25,
+        },
+      });
+
+      const testTaskEvents: string[] = [];
+      const pluginTaskEvents: string[] = [];
+      const unknownErrors: string[] = [];
+
+      let testEmitterRef1: unknown;
+      let testEmitterRef2: unknown;
+
+      const metricsPlugin: ChronoPlugin<TaskMapping, DatastoreOptions> = {
+        name: 'metrics-plugin',
+        register(context) {
+          context.hooks.onStart((ctx) => {
+            expect(ctx.getRegisteredTaskKinds()).toEqual(['test-task', 'plugin-task']);
+
+            const testEmitter = ctx.getProcessorEvents('test-task');
+            const pluginEmitter = ctx.getProcessorEvents('plugin-task');
+            testEmitterRef1 = testEmitter;
+            testEmitterRef2 = ctx.getProcessorEvents('test-task');
+
+            expect(testEmitter).toBeDefined();
+            expect(pluginEmitter).toBeDefined();
+            expect(testEmitter).not.toBe(pluginEmitter);
+            expect(testEmitter).not.toBe(sharedProcessor);
+
+            testEmitter?.on(ProcessorEvents.TASK_COMPLETED, ({ task }) => {
+              testTaskEvents.push(task.kind);
+            });
+            pluginEmitter?.on(ProcessorEvents.TASK_COMPLETED, ({ task }) => {
+              pluginTaskEvents.push(task.kind);
+            });
+            testEmitter?.on(ProcessorEvents.UNKNOWN_PROCESSING_ERROR, () => {
+              unknownErrors.push('test-task');
+            });
+            pluginEmitter?.on(ProcessorEvents.UNKNOWN_PROCESSING_ERROR, () => {
+              unknownErrors.push('plugin-task');
+            });
+          });
+        },
+      };
+
+      chrono.use(metricsPlugin);
+      await chrono.start();
+
+      expect(testEmitterRef1).toBe(testEmitterRef2);
+
+      const now = new Date();
+      sharedProcessor.emit(ProcessorEvents.TASK_COMPLETED, {
+        task: testTaskFactory.build(),
+        completedAt: now,
+        startedAt: now,
+      });
+      sharedProcessor.emit(ProcessorEvents.TASK_COMPLETED, {
+        task: pluginTaskFactory.build(),
+        completedAt: now,
+        startedAt: now,
+      });
+      sharedProcessor.emit(ProcessorEvents.UNKNOWN_PROCESSING_ERROR, {
+        error: new Error('db blip'),
+        timestamp: now,
+      });
+
+      expect(testTaskEvents).toEqual(['test-task']);
+      expect(pluginTaskEvents).toEqual(['plugin-task']);
+      expect(unknownErrors).toEqual(['test-task', 'plugin-task']);
+
+      await chrono.stop();
+    });
+
+    test('multiple plugins share a single router per multi-kind processor without multiplying listeners', async () => {
+      const testTaskFactory = defineTaskFactory<TaskMapping, 'test-task'>('test-task', { someField: 1 });
+
+      const sharedProcessor = chrono.registerTaskHandler({
+        handlers: {
+          'test-task': vitest.fn(),
+          'plugin-task': vitest.fn(),
+        },
+        processorConfiguration: {
+          claimIntervalMs: 10,
+          idleIntervalMs: 25,
+        },
+      });
+
+      const pluginOneReceived: string[] = [];
+      const pluginTwoReceived: string[] = [];
+      let emitterFromPluginOne: unknown;
+      let emitterFromPluginTwo: unknown;
+
+      chrono.use({
+        name: 'plugin-one',
+        register(context) {
+          context.hooks.onStart((ctx) => {
+            emitterFromPluginOne = ctx.getProcessorEvents('test-task');
+            ctx.getProcessorEvents('test-task')?.on(ProcessorEvents.TASK_COMPLETED, ({ task }) => {
+              pluginOneReceived.push(task.kind);
+            });
+            ctx.getProcessorEvents('plugin-task')?.on(ProcessorEvents.TASK_COMPLETED, ({ task }) => {
+              pluginOneReceived.push(task.kind);
+            });
+          });
+        },
+      });
+
+      chrono.use({
+        name: 'plugin-two',
+        register(context) {
+          context.hooks.onStart((ctx) => {
+            emitterFromPluginTwo = ctx.getProcessorEvents('test-task');
+            ctx.getProcessorEvents('test-task')?.on(ProcessorEvents.TASK_COMPLETED, ({ task }) => {
+              pluginTwoReceived.push(task.kind);
+            });
+            ctx.getProcessorEvents('plugin-task')?.on(ProcessorEvents.TASK_COMPLETED, ({ task }) => {
+              pluginTwoReceived.push(task.kind);
+            });
+          });
+        },
+      });
+
+      await chrono.start();
+
+      // Both plugins share the exact same filtered emitter per kind
+      expect(emitterFromPluginOne).toBe(emitterFromPluginTwo);
+      // Underlying shared processor only has 1 router listener per event regardless of plugin/kind count
+      expect(sharedProcessor.listenerCount(ProcessorEvents.TASK_COMPLETED)).toBe(1);
+      expect(sharedProcessor.listenerCount(ProcessorEvents.TASK_CLAIMED)).toBe(1);
+      expect(sharedProcessor.listenerCount(ProcessorEvents.UNKNOWN_PROCESSING_ERROR)).toBe(1);
+
+      const now = new Date();
+      sharedProcessor.emit(ProcessorEvents.TASK_COMPLETED, {
+        task: testTaskFactory.build(),
+        completedAt: now,
+        startedAt: now,
+      });
+
+      expect(pluginOneReceived).toEqual(['test-task']);
+      expect(pluginTwoReceived).toEqual(['test-task']);
+
+      await chrono.stop();
     });
   });
 });
