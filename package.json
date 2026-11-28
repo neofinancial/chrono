@@ -24,15 +24,15 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",
-    "@faker-js/faker": "^9.9.0",
+    "@faker-js/faker": "^10.6.0",
     "@types/node": "^22.20.7",
     "fishery": "^2.4.0",
     "husky": "^9.1.7",
     "lint-staged": "^17.6.2",
     "rimraf": "^6.1.4",
-    "tsdown": "^0.21.7",
-    "typescript": "^5.9.3",
-    "vitest": "^4.1.4",
-    "vitest-mock-extended": "^4.0.0"
+    "tsdown": "^0.23.7",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2",
+    "vitest-mock-extended": "^6.0.1"
   }
 }
