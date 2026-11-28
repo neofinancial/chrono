@@ -225,6 +225,7 @@ export class ChronoMongoDatastore<TaskMapping extends TaskMappingBase>
     const task = await collection.findOneAndUpdate(
       {
         kind: input.kind,
+        status: { $in: [TaskStatus.PENDING, TaskStatus.CLAIMED] },
         scheduledAt: { $lte: now },
         $or: [
           { status: TaskStatus.PENDING },
@@ -239,7 +240,6 @@ export class ChronoMongoDatastore<TaskMapping extends TaskMappingBase>
       { $set: { status: TaskStatus.CLAIMED, claimedAt: now } },
       {
         sort: { priority: -1, scheduledAt: 1 },
-        // hint: IndexNames.CLAIM_DOCUMENT_INDEX as unknown as Document,
         returnDocument: 'after',
       },
     );

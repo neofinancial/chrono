@@ -190,12 +190,15 @@ await session.withTransaction(async () => {
 
 The datastore automatically creates three indexes when `initialize()` is called:
 
-**Claim index** -- compound index for efficient task polling and claiming:
+**Claim index** -- partial compound index (ESR-ordered for active tasks only) for efficient task polling and claiming:
 
 ```javascript
-{ kind: 1, status: 1, scheduledAt: 1, priority: -1, claimedAt: 1 }
-// name: "chrono-claim-document-index"
+{ kind: 1, status: 1, priority: -1, scheduledAt: 1, claimedAt: 1 }
+// name: "chrono-claim-document-v2-index"
+// partialFilterExpression: { status: { $in: ["PENDING", "CLAIMED"] } }
 ```
+
+When upgrading from an earlier version, `initialize()` creates all expected indexes first and then automatically drops any unrecognized `chrono-*` indexes (such as the legacy `chrono-claim-document-index`), while leaving `_id_` and any non-`chrono-` custom indexes untouched.
 
 **Idempotency key index** -- unique sparse index for deduplication:
 

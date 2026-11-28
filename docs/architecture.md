@@ -191,7 +191,7 @@ Stored as `TaskDocument<TaskKind, TaskData> = WithId<Omit<Task<TaskKind, TaskDat
 Created automatically during `initialize(db)`:
 
 1. **`chrono-completed-document-ttl-index`**: `{ completedAt: -1 }`, partial filter `{ completedAt: { $exists: true }, status: { $eq: 'COMPLETED' } }`, `expireAfterSeconds` default 30 days (`2_592_000`).
-2. **`chrono-claim-document-index`**: `{ kind: 1, status: 1, scheduledAt: 1, priority: -1, claimedAt: 1 }`.
+2. **`chrono-claim-document-v2-index`**: `{ kind: 1, status: 1, priority: -1, scheduledAt: 1, claimedAt: 1 }`, partial filter `{ status: { $in: ['PENDING', 'CLAIMED'] } }` (excludes 30-day `COMPLETED` TTL backlog; satisfies `{ priority: -1, scheduledAt: 1 }` sort without in-memory `SORT` for both single-kind and `$in` multi-kind queries; `ensureIndexes` creates all expected indexes first, then drops any unrecognized `chrono-*` indexes while preserving `_id_` and custom non-`chrono-` indexes).
 3. **`chrono-idempotency-key-index`**: `{ idempotencyKey: 1 }`, `{ unique: true, sparse: true }`.
 
 ### Idempotency & Transactions
