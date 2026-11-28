@@ -1,0 +1,1 @@
+../../.ai/rules/chrono-typescript.md
