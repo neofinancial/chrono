@@ -1,10 +1,13 @@
 import {
+  type ClaimMultiTaskInput,
+  type ClaimSingleTaskInput,
   type ClaimTaskInput,
   type Datastore,
   type DeleteInput,
   type DeleteOptions,
   type ScheduleInput,
   type Task,
+  type TaskForMapping,
   type TaskMappingBase,
   TaskStatus,
 } from '@neofinancial/chrono';
@@ -12,6 +15,7 @@ import {
   type ClientSession,
   type Collection,
   type Db,
+  type Document,
   ObjectId,
   type OptionalId,
   type UpdateFilter,
@@ -217,14 +221,29 @@ export class ChronoMongoDatastore<TaskMapping extends TaskMappingBase>
     return this.toObject(task);
   }
 
+  claim<TaskKind extends Extract<keyof TaskMapping, string>>(
+    input: ClaimMultiTaskInput<TaskKind>,
+  ): Promise<TaskForMapping<TaskMapping, TaskKind> | undefined>;
+  /**
+   * @deprecated Use `{ kinds }` instead of `{ kind }`.
+   */
+  claim<TaskKind extends Extract<keyof TaskMapping, string>>(
+    input: ClaimSingleTaskInput<TaskKind>,
+  ): Promise<TaskForMapping<TaskMapping, TaskKind> | undefined>;
   async claim<TaskKind extends Extract<keyof TaskMapping, string>>(
     input: ClaimTaskInput<TaskKind>,
-  ): Promise<Task<TaskKind, TaskMapping[TaskKind]> | undefined> {
+  ): Promise<TaskForMapping<TaskMapping, TaskKind> | undefined> {
+    const kinds = 'kinds' in input ? input.kinds : [input.kind];
+    if (kinds.length === 0) {
+      return undefined;
+    }
+
     const now = new Date();
     const collection = await this.collection<TaskKind>();
+    const kindFilter: Document = { kind: { $in: [...kinds] } };
     const task = await collection.findOneAndUpdate(
       {
-        kind: input.kind,
+        ...kindFilter,
         status: { $in: [TaskStatus.PENDING, TaskStatus.CLAIMED] },
         scheduledAt: { $lte: now },
         $or: [
@@ -250,7 +269,7 @@ export class ChronoMongoDatastore<TaskMapping extends TaskMappingBase>
   async retry<TaskKind extends keyof TaskMapping>(
     taskId: string,
     retryAt: Date,
-  ): Promise<Task<TaskKind, TaskMapping[TaskKind]>> {
+  ): Promise<TaskForMapping<TaskMapping, TaskKind>> {
     const taskDocument = await this.updateOrThrow<TaskKind>(taskId, {
       $set: {
         status: TaskStatus.PENDING,
@@ -264,7 +283,7 @@ export class ChronoMongoDatastore<TaskMapping extends TaskMappingBase>
     return this.toObject(taskDocument);
   }
 
-  async complete<TaskKind extends keyof TaskMapping>(taskId: string): Promise<Task<TaskKind, TaskMapping[TaskKind]>> {
+  async complete<TaskKind extends keyof TaskMapping>(taskId: string): Promise<TaskForMapping<TaskMapping, TaskKind>> {
     const now = new Date();
 
     const task = await this.updateOrThrow<TaskKind>(taskId, {
@@ -278,7 +297,7 @@ export class ChronoMongoDatastore<TaskMapping extends TaskMappingBase>
     return this.toObject(task);
   }
 
-  async fail<TaskKind extends keyof TaskMapping>(taskId: string): Promise<Task<TaskKind, TaskMapping[TaskKind]>> {
+  async fail<TaskKind extends keyof TaskMapping>(taskId: string): Promise<TaskForMapping<TaskMapping, TaskKind>> {
     const now = new Date();
 
     const task = await this.updateOrThrow<TaskKind>(taskId, {

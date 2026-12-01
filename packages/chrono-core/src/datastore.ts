@@ -35,6 +35,13 @@ export type Task<TaskKind, TaskData> = {
   retryCount: number;
 };
 
+export type TaskForMapping<
+  TaskMapping extends TaskMappingBase,
+  TaskKind extends keyof TaskMapping = keyof TaskMapping,
+> = {
+  [K in TaskKind]: Task<K, TaskMapping[K]>;
+}[TaskKind];
+
 export type ScheduleInput<TaskKind, TaskData, DatastoreOptions> = {
   /** The date and time when the task is scheduled to run */
   when: Date;
@@ -50,10 +57,22 @@ export type ScheduleInput<TaskKind, TaskData, DatastoreOptions> = {
   datastoreOptions?: DatastoreOptions;
 };
 
-export type ClaimTaskInput<TaskKind> = {
+export type ClaimMultiTaskInput<TaskKind> = {
+  /** The types of tasks eligible to be claimed */
+  kinds: readonly TaskKind[];
+  claimStaleTimeoutMs: number;
+};
+
+/**
+ * @deprecated Prefer {@link ClaimMultiTaskInput} with `{ kinds }`.
+ */
+export type ClaimSingleTaskInput<TaskKind> = {
+  /** @deprecated Use `kinds` instead. */
   kind: TaskKind;
   claimStaleTimeoutMs: number;
 };
+
+export type ClaimTaskInput<TaskKind> = ClaimMultiTaskInput<TaskKind> | ClaimSingleTaskInput<TaskKind>;
 
 export type DeleteByIdempotencyKeyInput<TaskKind> = {
   kind: TaskKind;
@@ -79,12 +98,18 @@ export interface Datastore<TaskMapping extends TaskMappingBase, DatastoreOptions
     options?: DeleteOptions,
   ): Promise<Task<TaskKind, TaskMapping[TaskKind]> | undefined>;
   claim<TaskKind extends Extract<keyof TaskMapping, string>>(
-    input: ClaimTaskInput<TaskKind>,
-  ): Promise<Task<TaskKind, TaskMapping[TaskKind]> | undefined>;
+    input: ClaimMultiTaskInput<TaskKind>,
+  ): Promise<TaskForMapping<TaskMapping, TaskKind> | undefined>;
+  /**
+   * @deprecated Use `{ kinds }` instead of `{ kind }`.
+   */
+  claim<TaskKind extends Extract<keyof TaskMapping, string>>(
+    input: ClaimSingleTaskInput<TaskKind>,
+  ): Promise<TaskForMapping<TaskMapping, TaskKind> | undefined>;
   retry<TaskKind extends keyof TaskMapping>(
     taskId: string,
     retryAt: Date,
-  ): Promise<Task<TaskKind, TaskMapping[TaskKind]>>;
-  complete<TaskKind extends keyof TaskMapping>(taskId: string): Promise<Task<TaskKind, TaskMapping[TaskKind]>>;
-  fail<TaskKind extends keyof TaskMapping>(taskId: string): Promise<Task<TaskKind, TaskMapping[TaskKind]>>;
+  ): Promise<TaskForMapping<TaskMapping, TaskKind>>;
+  complete<TaskKind extends keyof TaskMapping>(taskId: string): Promise<TaskForMapping<TaskMapping, TaskKind>>;
+  fail<TaskKind extends keyof TaskMapping>(taskId: string): Promise<TaskForMapping<TaskMapping, TaskKind>>;
 }

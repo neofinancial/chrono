@@ -8,6 +8,7 @@ describe('ChronoMemoryDatastore', () => {
   type TaskMapping = {
     'send-test-task': { someField: number };
     'send-delayed_step-function': { differentField: string };
+    'unlisted-task': { ignored: boolean };
   };
 
   let memoryDatastore = new ChronoMemoryDatastore<TaskMapping, DatastoreOptions>();
@@ -185,6 +186,59 @@ describe('ChronoMemoryDatastore', () => {
 
     test('noops when force deleting a task that does not exist', async () => {
       await memoryDatastore.delete('not-an-id', { force: true });
+    });
+  });
+
+  describe('claim', () => {
+    test('claims tasks across multiple kinds while ignoring unlisted kinds', async () => {
+      const when = new Date();
+      await memoryDatastore.schedule({
+        when,
+        kind: 'unlisted-task',
+        data: { ignored: true },
+      });
+      const first = await memoryDatastore.schedule({
+        when,
+        kind: 'send-test-task',
+        data: { someField: 1 },
+      });
+      const second = await memoryDatastore.schedule({
+        when,
+        kind: 'send-delayed_step-function',
+        data: { differentField: 'hello' },
+      });
+
+      const claimed1 = await memoryDatastore.claim({
+        kinds: ['send-test-task', 'send-delayed_step-function'],
+        claimStaleTimeoutMs: 1_000,
+      });
+      const claimed2 = await memoryDatastore.claim({
+        kinds: ['send-test-task', 'send-delayed_step-function'],
+        claimStaleTimeoutMs: 1_000,
+      });
+      const claimed3 = await memoryDatastore.claim({
+        kinds: ['send-test-task', 'send-delayed_step-function'],
+        claimStaleTimeoutMs: 1_000,
+      });
+
+      expect(claimed1?.id).toBe(first.id);
+      expect(claimed2?.id).toBe(second.id);
+      expect(claimed3).toBeUndefined();
+    });
+
+    test('returns undefined when claiming with an empty kinds array', async () => {
+      await memoryDatastore.schedule({
+        when: new Date(),
+        kind: 'send-test-task',
+        data: { someField: 1 },
+      });
+
+      const claimed = await memoryDatastore.claim({
+        kinds: [],
+        claimStaleTimeoutMs: 1_000,
+      });
+
+      expect(claimed).toBeUndefined();
     });
   });
 });
