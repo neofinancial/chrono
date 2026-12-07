@@ -50,7 +50,7 @@ const {
 - **Node.js** >= 20.19.0
 - **MongoDB** >= 4.4
 - **@neofinancial/chrono** (peer dependency, version range as specified in package.json)
-- **mongodb** `^7.9.1` (peer dependency). Pass `initialize()` a `Db` from that same install. A MongoDB 6 client uses a different BSON implementation, and `ObjectId` values created here will not serialize on that client.
+- **mongodb** `^7.9.1` (peer dependency). Pass `initialize()` a `Db` from that same install. A MongoDB 6 client uses a different BSON implementation, and `ObjectId` values created here will not serialize on that client. Task payloads must use BSON 7 values too, including `ObjectId`s from other dependencies. Driver 7 rejects BSON 6 values during `schedule()` serialization.
 
 ## Quick Start
 
