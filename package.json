@@ -23,7 +23,7 @@
     "publish:alpha": "pnpm i && pnpm build && pnpm publish -r --tag alpha"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.10",
+    "@biomejs/biome": "^2.4.11",
     "@faker-js/faker": "^9.9.0",
     "@types/node": "^20.19.43",
     "fishery": "^2.4.0",
