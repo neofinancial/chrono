@@ -38,7 +38,7 @@ const { Chrono } = require("@neofinancial/chrono");
 
 ## Requirements
 
-- **Node.js** >= 20.18.3
+- **Node.js** >= 20.19.0
 
 ## Quick Start
 

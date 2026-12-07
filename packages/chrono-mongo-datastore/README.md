@@ -50,7 +50,7 @@ const {
 - **Node.js** >= 20.19.0
 - **MongoDB** >= 4.4
 - **@neofinancial/chrono** (peer dependency, version range as specified in package.json)
-- **mongodb** (installed as a dependency, version 7.9.1 or compatible)
+- **mongodb** `^7.9.1` (peer dependency). Pass `initialize()` a `Db` from that same install. A MongoDB 6 client uses a different BSON implementation, and `ObjectId` values created here will not serialize on that client.
 
 ## Quick Start
 
@@ -248,7 +248,7 @@ Creates a new datastore instance. All configuration options are optional and hav
 
 #### `initialize(database: Db): Promise<void>`
 
-Sets the MongoDB database connection, creates required indexes, and flushes any queued operations. Must be called exactly once. Throws if called a second time.
+Sets the MongoDB database connection, creates required indexes, and flushes any queued operations. Must be called exactly once. Throws if called a second time. `database` must come from the peer `mongodb` `^7.9.1` install so BSON types match this package.
 
 #### `getDatabase(): Promise<Db>`
 
