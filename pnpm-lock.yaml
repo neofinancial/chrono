@@ -60,14 +60,13 @@ importers:
         version: link:../chrono-core
 
   packages/chrono-mongo-datastore:
-    dependencies:
-      mongodb:
-        specifier: ^7.9.1
-        version: 7.10.0
     devDependencies:
       '@neofinancial/chrono':
         specifier: workspace:*
         version: link:../chrono-core
+      mongodb:
+        specifier: ^7.9.1
+        version: 7.10.0
       mongodb-memory-server:
         specifier: 11.2.0
         version: 11.2.0(bare-buffer@3.7.4)
