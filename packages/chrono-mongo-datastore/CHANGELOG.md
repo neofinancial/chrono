@@ -20,7 +20,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 
 ### Upgrade guide
 
-1. Install a supported peer driver in your application: `pnpm add mongodb@^6.0.0` or `pnpm add mongodb@^7.0.0` (or the equivalent for your package manager).
-2. Create the `MongoClient` and `Db` from that same install and pass the `Db` to `initialize()`.
-3. If upgrading to `mongodb` v7, check task payloads for BSON 6 values (such as `ObjectId`s from another package) and convert or recreate them with BSON 7.
-4. Keep the `^0.7.1` range until you are ready to move to `0.8.0`.
+Move to driver 7 and this package `0.8.0` in the same change. `^0.7.1` depends on `mongodb@^6` and does not work with driver 7. If you are not ready to upgrade this package, keep the `^0.7.1` range and keep driver 6.
+
+1. Install the peer driver: `pnpm add mongodb@^7.9.1` (or the equivalent for your package manager).
+2. Create the `MongoClient` and `Db` from that install. Do not pass a `Db` from a driver 6 client.
+3. Check task payloads for BSON 6 values, such as `ObjectId`s from another package. Convert or recreate them with BSON 7.
