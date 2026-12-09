@@ -46,6 +46,6 @@
   },
   "peerDependencies": {
     "@neofinancial/chrono": "workspace:*",
-    "mongodb": "^7.9.1"
+    "mongodb": "^6.0.0 || ^7.0.0"
   }
 }
