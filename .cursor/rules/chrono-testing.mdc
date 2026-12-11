@@ -1,0 +1,1 @@
+../../.ai/rules/chrono-testing.md

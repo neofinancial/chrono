@@ -8,4 +8,5 @@ examples/**/build
 utils/**/tsconfig.tsbuildinfo
 utils/**/build
 chrono-load-report*.log
+docs/local-specs/
 .DS_Store

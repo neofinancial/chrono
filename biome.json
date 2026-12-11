@@ -6,8 +6,8 @@
     "useIgnoreFile": false
   },
   "files": {
-    "ignoreUnknown": false,
-    "includes": ["**", "!**/node_modules", "!**/build", "!*.yml", "!*.yaml"]
+    "ignoreUnknown": true,
+    "includes": ["**", "!**/node_modules", "!**/build", "!*.yml", "!*.yaml", "!**/*.md", "!**/*.mdc"]
   },
   "formatter": {
     "enabled": true,
