@@ -44,7 +44,8 @@ const chrono = new Chrono<TaskMapping, PostgresDatastoreOptions>(datastore);
 ```
 
 `MIGRATION_UP_SQL`, `MIGRATION_DOWN_SQL`, `migrateUp`, and `migrateDown` are exported. Applications own
-migration execution and pool shutdown.
+migration execution and pool shutdown. `MIGRATION_UP_SQL` bootstraps a fresh schema; running it again
+does not upgrade an existing table. Apply any future schema changes through versioned migrations.
 
 ## Configuration
 
@@ -52,7 +53,7 @@ migration execution and pool shutdown.
 | --- | ---: | --- |
 | `completedDocumentTTLSeconds` | `2592000` | Retention period for completed tasks |
 | `cleanupIntervalSeconds` | `60` | Minimum interval between opportunistic cleanup runs |
-| `cleanupBatchSize` | `100` | Rows deleted per cleanup statement; each run drains all available batches |
+| `cleanupBatchSize` | `100` | Positive integer; rows deleted per cleanup statement, with each run draining all available batches |
 | `initializationTimeoutMs` | `10000` | Maximum wait for `initialize()` |
 | `onCleanupError` | none | Receives background cleanup failures |
 
@@ -83,8 +84,13 @@ try {
 }
 ```
 
-Idempotency keys are unique across all task kinds. Scheduling the same key returns the original task and
-does not abort a caller-owned transaction.
+Idempotency keys are unique across all task kinds. Scheduling the same key and kind returns the original
+task. Scheduling the same key with a different kind rejects the request without modifying the original
+task or aborting a caller-owned transaction.
+
+PostgreSQL task kinds must be strings. Payloads must round-trip through JSON and match the application's
+task mapping; the datastore does not validate application-specific payload shapes. ID-only operations
+cannot verify the kind implied by the caller's type argument.
 
 ## Verification
 

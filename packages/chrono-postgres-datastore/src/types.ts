@@ -6,7 +6,7 @@ export type ChronoTaskRow = {
   id: string;
   kind: string;
   status: string;
-  data: Record<string, unknown>;
+  data: unknown;
   priority: number | null;
   idempotency_key: string | null;
   original_schedule_date: Date;

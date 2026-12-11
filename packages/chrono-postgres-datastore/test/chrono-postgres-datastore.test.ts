@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vit
 
 import { ChronoPostgresDatastore } from '../src/chrono-postgres-datastore';
 import { MIGRATION_DOWN_SQL, MIGRATION_UP_SQL } from '../src/migration';
+import { CLEANUP_QUERY } from '../src/queries';
 import type { ChronoTaskRow } from '../src/types';
 
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -69,7 +70,7 @@ describe.skipIf(!DATABASE_URL)('ChronoPostgresDatastore', () => {
       expect(task.data).toEqual({ value: 'deferred' });
     });
 
-    test('removes initialization waiters after timeout', async () => {
+    test('rejects on initialization timeout and accepts new work after initialization', async () => {
       const ds = new ChronoPostgresDatastore<TaskMapping>({ initializationTimeoutMs: 5 });
 
       await expect(
@@ -80,7 +81,10 @@ describe.skipIf(!DATABASE_URL)('ChronoPostgresDatastore', () => {
         }),
       ).rejects.toThrow('initialization timeout');
 
-      expect((ds as unknown as { poolWaiters: unknown[] }).poolWaiters).toHaveLength(0);
+      await ds.initialize(pool);
+      await expect(ds.schedule({ kind: 'test', data: { value: 'ready' }, when: new Date() })).resolves.toMatchObject({
+        data: { value: 'ready' },
+      });
     });
   });
 
@@ -141,7 +145,7 @@ describe.skipIf(!DATABASE_URL)('ChronoPostgresDatastore', () => {
       expect(task2.data).toEqual({ value: 'first' });
     });
 
-    test('allows same idempotency key for different task kinds', async () => {
+    test('rejects a cross-kind idempotency conflict without changing the original task', async () => {
       const task1 = await dataStore.schedule({
         kind: 'test',
         data: { value: 'test-task' },
@@ -150,16 +154,41 @@ describe.skipIf(!DATABASE_URL)('ChronoPostgresDatastore', () => {
         idempotencyKey: 'shared-key',
       });
 
-      // Different kind but same key - should fail due to unique constraint on idempotencyKey alone
-      await expect(
-        dataStore.schedule({
-          kind: 'other',
-          data: { data: 123 },
-          priority: 1,
-          when: new Date(),
-          idempotencyKey: 'shared-key',
-        }),
-      ).resolves.toMatchObject({ id: task1.id });
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await expect(
+          dataStore.schedule({
+            kind: 'other',
+            data: { data: 123 },
+            priority: 1,
+            when: new Date(),
+            idempotencyKey: 'shared-key',
+            datastoreOptions: { client },
+          }),
+        ).rejects.toThrow('idempotency key already belongs to a different task kind');
+
+        const result = await client.query<ChronoTaskRow>('SELECT * FROM chrono_tasks WHERE idempotency_key = $1', [
+          'shared-key',
+        ]);
+        expect(result.rows).toEqual([expect.objectContaining({ id: task1.id, kind: 'test', data: task1.data })]);
+      } finally {
+        await client.query('ROLLBACK');
+        client.release();
+      }
+    });
+
+    test('rejects an invalid status read from PostgreSQL', async () => {
+      const input = {
+        kind: 'test' as const,
+        data: { value: 'original' },
+        when: new Date(),
+        idempotencyKey: 'invalid-status',
+      };
+      const task = await dataStore.schedule(input);
+      await pool.query('UPDATE chrono_tasks SET status = $1 WHERE id = $2', ['INVALID', task.id]);
+
+      await expect(dataStore.schedule(input)).rejects.toThrow('Unknown Chrono task status: INVALID');
     });
 
     test('uses provided client for transaction participation', async () => {
@@ -619,7 +648,17 @@ describe.skipIf(!DATABASE_URL)('ChronoPostgresDatastore', () => {
       return ds;
     };
 
-    const waitForCleanup = () => new Promise((resolve) => setTimeout(resolve, 50));
+    const expectTaskRemoved = (id: string) =>
+      vi.waitFor(async () => {
+        const result = await pool.query('SELECT id FROM chrono_tasks WHERE id = $1', [id]);
+        expect(result.rows).toHaveLength(0);
+      });
+
+    test.each([0, -1, 0.5, Number.NaN])('rejects invalid cleanup batch size %s', (cleanupBatchSize) => {
+      expect(() => new ChronoPostgresDatastore({ cleanupBatchSize })).toThrow(
+        'cleanupBatchSize must be a positive integer',
+      );
+    });
 
     test('deletes completed tasks older than TTL after claim', async () => {
       const ds = await createDataStoreWithConfig({
@@ -639,10 +678,7 @@ describe.skipIf(!DATABASE_URL)('ChronoPostgresDatastore', () => {
       await pool.query(`UPDATE chrono_tasks SET completed_at = NOW() - INTERVAL '2 seconds' WHERE id = $1`, [task.id]);
 
       await ds.claim({ kind: 'test', claimStaleTimeoutMs: 1000 });
-      await waitForCleanup();
-
-      const result = await pool.query('SELECT * FROM chrono_tasks WHERE id = $1', [task.id]);
-      expect(result.rows.length).toBe(0);
+      await expectTaskRemoved(task.id);
     });
 
     test('preserves completed tasks newer than TTL', async () => {
@@ -659,8 +695,14 @@ describe.skipIf(!DATABASE_URL)('ChronoPostgresDatastore', () => {
       });
       await ds.complete(task.id);
 
+      const expiredTask = await ds.schedule({ kind: 'test', data: { value: 'expired' }, when: new Date() });
+      await ds.complete(expiredTask.id);
+      await pool.query(`UPDATE chrono_tasks SET completed_at = NOW() - INTERVAL '2 hours' WHERE id = $1`, [
+        expiredTask.id,
+      ]);
+
       await ds.claim({ kind: 'test', claimStaleTimeoutMs: 1000 });
-      await waitForCleanup();
+      await expectTaskRemoved(expiredTask.id);
 
       const result = await pool.query('SELECT * FROM chrono_tasks WHERE id = $1', [task.id]);
       expect(result.rows.length).toBe(1);
@@ -683,10 +725,7 @@ describe.skipIf(!DATABASE_URL)('ChronoPostgresDatastore', () => {
       await pool.query(`UPDATE chrono_tasks SET completed_at = NOW() - INTERVAL '2 seconds' WHERE id = $1`, [task1.id]);
 
       await ds.claim({ kind: 'test', claimStaleTimeoutMs: 1000 });
-      await waitForCleanup();
-
-      const result1 = await pool.query('SELECT * FROM chrono_tasks WHERE id = $1', [task1.id]);
-      expect(result1.rows.length).toBe(0);
+      await expectTaskRemoved(task1.id);
 
       // Second task - should NOT be cleaned up (interval not passed)
       const task2 = await ds.schedule({
@@ -698,8 +737,13 @@ describe.skipIf(!DATABASE_URL)('ChronoPostgresDatastore', () => {
       await ds.complete(task2.id);
       await pool.query(`UPDATE chrono_tasks SET completed_at = NOW() - INTERVAL '2 seconds' WHERE id = $1`, [task2.id]);
 
-      await ds.claim({ kind: 'test', claimStaleTimeoutMs: 1000 });
-      await waitForCleanup();
+      const query = vi.spyOn(pool, 'query');
+      try {
+        await ds.claim({ kind: 'test', claimStaleTimeoutMs: 1000 });
+        expect(query).not.toHaveBeenCalledWith(CLEANUP_QUERY, expect.anything());
+      } finally {
+        query.mockRestore();
+      }
 
       const result2 = await pool.query('SELECT * FROM chrono_tasks WHERE id = $1', [task2.id]);
       expect(result2.rows.length).toBe(1);
@@ -731,10 +775,10 @@ describe.skipIf(!DATABASE_URL)('ChronoPostgresDatastore', () => {
       ]);
 
       await ds.claim({ kind: 'test', claimStaleTimeoutMs: 1000 });
-      await waitForCleanup();
-
-      const result = await pool.query('SELECT COUNT(*) as count FROM chrono_tasks');
-      expect(Number(result.rows[0].count)).toBe(0);
+      await vi.waitFor(async () => {
+        const result = await pool.query('SELECT id FROM chrono_tasks');
+        expect(result.rows).toHaveLength(0);
+      });
     });
 
     test('calls onCleanupError callback on failure', async () => {
@@ -745,25 +789,25 @@ describe.skipIf(!DATABASE_URL)('ChronoPostgresDatastore', () => {
         onCleanupError,
       });
 
-      // Create a task to ensure claim triggers cleanup
-      await ds.schedule({
+      const task = await ds.schedule({
         kind: 'test',
         data: { value: 'error-test' },
         priority: 1,
         when: new Date(Date.now() - 1000),
       });
+      await ds.complete(task.id);
+      await pool.query(`UPDATE chrono_tasks SET completed_at = NOW() - INTERVAL '2 seconds' WHERE id = $1`, [task.id]);
 
-      // Mock cleanup to throw - this tests that errors are properly passed to onCleanupError
-      const cleanupError = new Error('Cleanup failed');
-      vi.spyOn(
-        ds as unknown as { cleanupCompletedTasks: () => Promise<void> },
-        'cleanupCompletedTasks',
-      ).mockRejectedValue(cleanupError);
-
-      await ds.claim({ kind: 'test', claimStaleTimeoutMs: 1000 });
-      await waitForCleanup();
-
-      expect(onCleanupError).toHaveBeenCalledWith(cleanupError);
+      await pool.query('CREATE TABLE cleanup_test_reference (task_id uuid REFERENCES chrono_tasks (id))');
+      try {
+        await pool.query('INSERT INTO cleanup_test_reference VALUES ($1)', [task.id]);
+        await ds.claim({ kind: 'test', claimStaleTimeoutMs: 1000 });
+        await vi.waitFor(() => {
+          expect(onCleanupError).toHaveBeenCalledWith(expect.objectContaining({ code: '23503' }));
+        });
+      } finally {
+        await pool.query('DROP TABLE cleanup_test_reference');
+      }
     });
 
     test('preserves pending and failed tasks during cleanup', async () => {
@@ -804,7 +848,7 @@ describe.skipIf(!DATABASE_URL)('ChronoPostgresDatastore', () => {
 
       // Trigger cleanup
       await ds.claim({ kind: 'test', claimStaleTimeoutMs: 1000 });
-      await waitForCleanup();
+      await expectTaskRemoved(completedTask.id);
 
       // Pending task should still exist
       const pendingResult = await pool.query('SELECT * FROM chrono_tasks WHERE id = $1', [pendingTask.id]);
@@ -813,10 +857,6 @@ describe.skipIf(!DATABASE_URL)('ChronoPostgresDatastore', () => {
       // Failed task should still exist
       const failedResult = await pool.query('SELECT * FROM chrono_tasks WHERE id = $1', [failedTask.id]);
       expect(failedResult.rows.length).toBe(1);
-
-      // Completed task should be deleted
-      const completedResult = await pool.query('SELECT * FROM chrono_tasks WHERE id = $1', [completedTask.id]);
-      expect(completedResult.rows.length).toBe(0);
     });
   });
 

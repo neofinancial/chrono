@@ -10,6 +10,7 @@ export const SCHEDULE_QUERY = `
   ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
   ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL
   DO UPDATE SET idempotency_key = EXCLUDED.idempotency_key
+  WHERE chrono_tasks.kind = EXCLUDED.kind
   RETURNING *
 `;
 

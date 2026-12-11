@@ -21,11 +21,11 @@ The scenarios exercise the same datastore contract against both implementations.
 Pass a scenario name after the image. Omitting it defaults to `all`.
 
 ```sh
-docker run --rm --network none chrono-load-tester load
-docker run --rm --network none chrono-load-tester idempotency
-docker run --rm --network none chrono-load-tester priority
-docker run --rm --network none chrono-load-tester lifecycle
-docker run --rm --network none chrono-load-tester all
+docker run --rm --network none chrono-load-tester-mongo load
+docker run --rm --network none chrono-load-tester-mongo idempotency
+docker run --rm --network none chrono-load-tester-mongo priority
+docker run --rm --network none chrono-load-tester-postgres lifecycle
+docker run --rm --network none chrono-load-tester-postgres all
 ```
 
 - `load` runs the seeded concurrent workload with injected transient failures
@@ -92,7 +92,9 @@ profiler can provide deeper query analysis when needed; it is intentionally not 
 
 ## Run without Docker
 
-Start MongoDB or PostgreSQL, then provide its connection string:
+Start MongoDB or PostgreSQL locally. Use a database dedicated to benchmarking, not an application
+database. The tester creates a fresh MongoDB collection or PostgreSQL schema per run and removes
+it on exit. The connection role needs permission to create those objects.
 
 ```sh
 pnpm install
@@ -101,6 +103,8 @@ pnpm --filter @neofinancial/chrono-mongo-datastore build
 pnpm --filter @neofinancial/chrono-postgres-datastore build
 pnpm --filter chrono-load-tester build
 MONGO_URI=mongodb://127.0.0.1:27017 pnpm --filter chrono-load-tester start -- load
+
+createdb --host=127.0.0.1 --username=postgres chrono_load_test
 DATASTORE=postgres \
   POSTGRES_URL=postgresql://postgres@127.0.0.1:5432/chrono_load_test \
   pnpm --filter chrono-load-tester start -- all

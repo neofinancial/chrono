@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import {
@@ -111,10 +112,11 @@ function loadConfig(): Config {
 
 function selectedDatastore(): DatastoreName {
   const selected = process.env.DATASTORE ?? 'mongo';
-  if (!DATASTORE_NAMES.includes(selected as DatastoreName)) {
+  const datastore = DATASTORE_NAMES.find((name) => name === selected);
+  if (!datastore) {
     throw new Error(`unknown datastore "${selected}"; expected ${DATASTORE_NAMES.join(' or ')}`);
   }
-  return selected as DatastoreName;
+  return datastore;
 }
 
 function seededRandom(seed: number): () => number {
@@ -556,10 +558,11 @@ function selectedScenarios(): ScenarioName[] | undefined {
   if (selected === 'all') {
     return [...SCENARIO_NAMES];
   }
-  if (!SCENARIO_NAMES.includes(selected as ScenarioName)) {
+  const scenario = SCENARIO_NAMES.find((name) => name === selected);
+  if (!scenario) {
     throw new Error(`unknown scenario "${selected}"; expected ${[...SCENARIO_NAMES, 'all'].join(', ')}`);
   }
-  return [selected as ScenarioName];
+  return [scenario];
 }
 
 async function runScenarios<DatastoreOptions>(
@@ -610,30 +613,42 @@ async function runMongo(scenariosToRun: ScenarioName[], config: Config): Promise
 
   try {
     await client.connect();
-    const rawDatastore = new ChronoMongoDatastore<LoadTaskMapping>({
-      collectionName: 'chrono-load-test-tasks',
-      uninitializedDatastoreBehavior: 'throw',
-    });
     const database = client.db('chronoLoadTest');
-    await rawDatastore.initialize(database);
-    await database.collection('chrono-load-test-tasks').deleteMany({});
-    await runScenarios<MongoDatastoreOptions>('mongo', rawDatastore, scenariosToRun, config, backendLatencies);
+    const collectionName = `chrono-load-test-${randomUUID()}`;
+    const collection = await database.createCollection(collectionName);
+    try {
+      const rawDatastore = new ChronoMongoDatastore<LoadTaskMapping>({
+        collectionName,
+        uninitializedDatastoreBehavior: 'throw',
+      });
+      await rawDatastore.initialize(database);
+      await runScenarios<MongoDatastoreOptions>('mongo', rawDatastore, scenariosToRun, config, backendLatencies);
+    } finally {
+      await collection.drop();
+    }
   } finally {
     await client.close();
   }
 }
 
 async function runPostgres(scenariosToRun: ScenarioName[], config: Config): Promise<void> {
-  const pool = new Pool({
-    connectionString: process.env.POSTGRES_URL ?? 'postgresql://postgres@127.0.0.1:5432/chrono_load_test',
-  });
+  // Generated locally; only lowercase letters, digits and underscores can enter the SQL identifier.
+  const schema = `chrono_bench_${randomUUID().replaceAll('-', '')}`;
+  const url = new URL(process.env.POSTGRES_URL ?? 'postgresql://postgres@127.0.0.1:5432/chrono_load_test');
+  // Put the setting in the URL itself so a caller-supplied startup option can't override it.
+  url.searchParams.set('options', `-c search_path=${schema}`);
+  const pool = new Pool({ connectionString: url.toString() });
 
   try {
-    await pool.query(MIGRATION_UP_SQL);
-    await pool.query('TRUNCATE TABLE chrono_tasks');
-    const rawDatastore = new ChronoPostgresDatastore<LoadTaskMapping>();
-    await rawDatastore.initialize(pool);
-    await runScenarios<PostgresDatastoreOptions>('postgres', rawDatastore, scenariosToRun, config);
+    await pool.query(`CREATE SCHEMA ${schema}`);
+    try {
+      await pool.query(MIGRATION_UP_SQL);
+      const rawDatastore = new ChronoPostgresDatastore<LoadTaskMapping>();
+      await rawDatastore.initialize(pool);
+      await runScenarios<PostgresDatastoreOptions>('postgres', rawDatastore, scenariosToRun, config);
+    } finally {
+      await pool.query(`DROP TABLE IF EXISTS ${schema}.chrono_tasks; DROP SCHEMA ${schema}`);
+    }
   } finally {
     await pool.end();
   }

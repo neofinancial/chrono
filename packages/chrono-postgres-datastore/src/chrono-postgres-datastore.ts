@@ -35,7 +35,7 @@ export type ChronoPostgresDatastoreConfig = {
   /** How often (in seconds) to attempt cleanup. Runs opportunistically after claim() calls. */
   cleanupIntervalSeconds?: number;
 
-  /** Max completed tasks to delete per cleanup run. */
+  /** Max completed tasks to delete per cleanup statement. A run can drain multiple batches. */
   cleanupBatchSize?: number;
 
   /** Called when cleanup fails. Use this to report errors to Sentry, logging, etc. */
@@ -51,8 +51,7 @@ export type ChronoPostgresDatastoreConfig = {
 
 export type PostgresDatastoreOptions = {
   /**
-   * Optional PoolClient for participating in external transactions.
-   * When provided, all operations will use this client instead of acquiring from the pool.
+   * Optional PoolClient for scheduling within an external transaction.
    */
   client?: PoolClient;
 };
@@ -60,10 +59,22 @@ export type PostgresDatastoreOptions = {
 type ResolvedConfig = Required<Omit<ChronoPostgresDatastoreConfig, 'onCleanupError'>> &
   Pick<ChronoPostgresDatastoreConfig, 'onCleanupError'>;
 
+function parseStatus(status: string): TaskStatus {
+  switch (status) {
+    case TaskStatus.PENDING:
+    case TaskStatus.CLAIMED:
+    case TaskStatus.COMPLETED:
+    case TaskStatus.FAILED:
+      return status;
+    default:
+      throw new Error(`Unknown Chrono task status: ${status}`);
+  }
+}
+
 export class ChronoPostgresDatastore<TaskMapping extends TaskMappingBase>
   implements Datastore<TaskMapping, PostgresDatastoreOptions>
 {
-  private config: ResolvedConfig;
+  private readonly config: ResolvedConfig;
   private pool: Pool | undefined;
   private poolWaiters: Array<{
     resolve: (pool: Pool) => void;
@@ -79,6 +90,9 @@ export class ChronoPostgresDatastore<TaskMapping extends TaskMappingBase>
       onCleanupError: config?.onCleanupError,
       initializationTimeoutMs: config?.initializationTimeoutMs ?? DEFAULT_INITIALIZATION_TIMEOUT_MS,
     };
+    if (!Number.isSafeInteger(this.config.cleanupBatchSize) || this.config.cleanupBatchSize <= 0) {
+      throw new Error('cleanupBatchSize must be a positive integer');
+    }
   }
 
   /**
@@ -113,11 +127,7 @@ export class ChronoPostgresDatastore<TaskMapping extends TaskMappingBase>
     }
 
     return new Promise<Pool>((resolve, reject) => {
-      const waiter = {
-        resolve,
-        timeout: undefined as unknown as ReturnType<typeof setTimeout>,
-      };
-      waiter.timeout = setTimeout(() => {
+      const timeout = setTimeout(() => {
         const index = this.poolWaiters.indexOf(waiter);
         if (index !== -1) {
           this.poolWaiters.splice(index, 1);
@@ -129,6 +139,7 @@ export class ChronoPostgresDatastore<TaskMapping extends TaskMappingBase>
           ),
         );
       }, this.config.initializationTimeoutMs);
+      const waiter = { resolve, timeout };
       this.poolWaiters.push(waiter);
     });
   }
@@ -149,10 +160,13 @@ export class ChronoPostgresDatastore<TaskMapping extends TaskMappingBase>
   async schedule<TaskKind extends keyof TaskMapping>(
     input: ScheduleInput<TaskKind, TaskMapping[TaskKind], PostgresDatastoreOptions>,
   ): Promise<Task<TaskKind, TaskMapping[TaskKind]>> {
+    if (typeof input.kind !== 'string') {
+      throw new Error('Chrono PostgreSQL task kinds must be strings');
+    }
     const queryable = await this.getQueryable(input.datastoreOptions);
 
     const values = [
-      String(input.kind),
+      input.kind,
       TaskStatus.PENDING,
       JSON.stringify(input.data),
       input.priority ?? 0,
@@ -165,9 +179,9 @@ export class ChronoPostgresDatastore<TaskMapping extends TaskMappingBase>
     const result = await queryable.query<ChronoTaskRow>(SCHEDULE_QUERY, values);
     const row = result.rows[0];
     if (!row) {
-      throw new Error('Failed to insert task: no row returned');
+      throw new Error('Cannot schedule task: idempotency key already belongs to a different task kind');
     }
-    return this.toTask<TaskKind>(row);
+    return this.toTask(row, input.kind);
   }
 
   async delete<TaskKind extends Extract<keyof TaskMapping, string>>(
@@ -201,7 +215,7 @@ export class ChronoPostgresDatastore<TaskMapping extends TaskMappingBase>
     const row = result.rows[0];
 
     if (row) {
-      return this.toTask<TaskKind>(row);
+      return typeof key === 'string' ? this.toTaskById<TaskKind>(row) : this.toTask(row, key.kind);
     }
 
     if (options?.force) {
@@ -240,7 +254,7 @@ export class ChronoPostgresDatastore<TaskMapping extends TaskMappingBase>
     this.maybeCleanupCompletedTasks();
 
     const row = result.rows[0];
-    return row ? this.toTask<TaskKind>(row) : undefined;
+    return row ? this.toTask(row, input.kind) : undefined;
   }
 
   async retry<TaskKind extends keyof TaskMapping>(
@@ -281,17 +295,28 @@ export class ChronoPostgresDatastore<TaskMapping extends TaskMappingBase>
     if (!row) {
       throw new Error(`Task with ID ${taskId} not found`);
     }
-    return this.toTask<TaskKind>(row);
+    return this.toTaskById<TaskKind>(row);
   }
 
-  /**
-   * Converts a database row to a Task object.
-   */
-  private toTask<TaskKind extends keyof TaskMapping>(row: ChronoTaskRow): Task<TaskKind, TaskMapping[TaskKind]> {
+  private toTaskById<TaskKind extends keyof TaskMapping>(row: ChronoTaskRow): Task<TaskKind, TaskMapping[TaskKind]> {
+    // The shared Datastore API lets the caller pick TaskKind when only an ID is supplied.
+    // The datastore cannot verify that choice without an expected kind at runtime.
+    return this.toTask(row, row.kind as TaskKind);
+  }
+
+  private toTask<TaskKind extends keyof TaskMapping>(
+    row: ChronoTaskRow,
+    kind: TaskKind,
+  ): Task<TaskKind, TaskMapping[TaskKind]> {
+    if (row.kind !== kind) {
+      throw new Error(`Expected Chrono task kind ${String(kind)}, got ${row.kind}`);
+    }
+
     return {
       id: row.id,
-      kind: row.kind as TaskKind,
-      status: row.status as TaskStatus,
+      kind,
+      status: parseStatus(row.status),
+      // TaskMapping is erased at runtime. Stored JSON must match the application's task payload contract.
       data: row.data as TaskMapping[TaskKind],
       priority: row.priority ?? undefined,
       idempotencyKey: row.idempotency_key ?? undefined,
