@@ -1,7 +1,7 @@
 {
   "name": "chrono-load-tester",
   "version": "1.0.0",
-  "description": "Standalone MongoDB load tester for Chrono",
+  "description": "Standalone MongoDB and PostgreSQL load tester for Chrono",
   "private": true,
   "type": "module",
   "main": "build/main.js",
@@ -14,6 +14,11 @@
   "dependencies": {
     "@neofinancial/chrono": "workspace:*",
     "@neofinancial/chrono-mongo-datastore": "workspace:*",
-    "mongodb": "^7.9.1"
+    "@neofinancial/chrono-postgres-datastore": "workspace:*",
+    "mongodb": "^7.9.1",
+    "pg": "^8.13.1"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.11.0"
   }
 }
