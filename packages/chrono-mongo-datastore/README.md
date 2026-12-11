@@ -25,10 +25,10 @@ yarn add @neofinancial/chrono-mongo-datastore
 
 ### Peer Dependencies
 
-This package requires `@neofinancial/chrono` as a peer dependency:
+This package requires `@neofinancial/chrono` and `mongodb` (`^6.0.0 || ^7.0.0`) as peer dependencies:
 
 ```bash
-npm install @neofinancial/chrono
+npm install @neofinancial/chrono mongodb
 ```
 
 ### Module Formats
@@ -47,10 +47,10 @@ const {
 
 ## Requirements
 
-- **Node.js** >= 20.18.3
+- **Node.js** >= 20.19.0
 - **MongoDB** >= 4.4
 - **@neofinancial/chrono** (peer dependency, version range as specified in package.json)
-- **mongodb** (installed as a dependency, version 6.x or compatible)
+- **mongodb** `^6.0.0 || ^7.0.0` (peer dependency). Pass `initialize()` a `Db` from that same `mongodb` install so BSON types match. Avoid mixing `mongodb` v6 and v7 (BSON 6 and BSON 7) in the same application, including `ObjectId` values in task payloads, as driver 7 rejects BSON 6 values during `schedule()` serialization.
 
 ## Quick Start
 
@@ -248,7 +248,7 @@ Creates a new datastore instance. All configuration options are optional and hav
 
 #### `initialize(database: Db): Promise<void>`
 
-Sets the MongoDB database connection, creates required indexes, and flushes any queued operations. Must be called exactly once. Throws if called a second time.
+Sets the MongoDB database connection, creates required indexes, and flushes any queued operations. Must be called exactly once. Throws if called a second time. `database` must come from the peer `mongodb` (`^6.0.0 || ^7.0.0`) install so BSON types match this package.
 
 #### `getDatabase(): Promise<Db>`
 

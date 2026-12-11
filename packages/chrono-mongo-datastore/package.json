@@ -1,6 +1,6 @@
 {
   "name": "@neofinancial/chrono-mongo-datastore",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "MongoDB datastore implementation for Chrono task scheduling system",
   "private": false,
   "publishConfig": {
@@ -39,14 +39,13 @@
     "typecheck": "tsc -p ./tsconfig.json --noEmit && tsc -p ./test/tsconfig.json --noEmit",
     "test": "NODE_ENV=test TZ=UTC vitest run"
   },
-  "dependencies": {
-    "mongodb": "^6"
-  },
   "devDependencies": {
     "@neofinancial/chrono": "workspace:*",
-    "mongodb-memory-server": "^10.1.4"
+    "mongodb": "^7.9.1",
+    "mongodb-memory-server": "11.2.0"
   },
   "peerDependencies": {
-    "@neofinancial/chrono": "workspace:*"
+    "@neofinancial/chrono": "workspace:*",
+    "mongodb": "^6.0.0 || ^7.0.0"
   }
 }

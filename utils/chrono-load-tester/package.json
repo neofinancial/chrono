@@ -15,7 +15,7 @@
     "@neofinancial/chrono": "workspace:*",
     "@neofinancial/chrono-mongo-datastore": "workspace:*",
     "@neofinancial/chrono-postgres-datastore": "workspace:*",
-    "mongodb": "^6",
+    "mongodb": "^7.9.1",
     "pg": "^8.13.1"
   },
   "devDependencies": {
