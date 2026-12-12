@@ -53,6 +53,15 @@ export type ChronoMongoDatastoreConfig = {
   completedDocumentTTLSeconds?: number;
 
   /**
+   * Disable automatic dropping of unrecognized `chrono-*` indexes during `initialize()`.
+   * When enabled, unexpected `chrono-*` indexes are preserved and a warning is logged instead.
+   *
+   * @default false
+   * @type {boolean}
+   */
+  disableAutoIndexDrop?: boolean;
+
+  /**
    * The name of the collection to use for the datastore.
    *
    * @type {string}
@@ -74,11 +83,12 @@ export class ChronoMongoDatastore<TaskMapping extends TaskMappingBase>
   private databaseResolvers: Array<(database: Db) => void> = [];
 
   constructor(config?: Partial<ChronoMongoDatastoreConfig>) {
-    const { completedDocumentTTLSeconds, collectionName, ...rest } = config || {};
+    const { completedDocumentTTLSeconds, disableAutoIndexDrop, collectionName, ...rest } = config || {};
 
     this.config = {
-      completedDocumentTTLSeconds: config?.completedDocumentTTLSeconds,
-      collectionName: config?.collectionName || DEFAULT_COLLECTION_NAME,
+      completedDocumentTTLSeconds,
+      disableAutoIndexDrop: disableAutoIndexDrop ?? false,
+      collectionName: collectionName || DEFAULT_COLLECTION_NAME,
       uninitializedDatastoreBehavior: rest.uninitializedDatastoreBehavior || 'queue',
       ...(rest.uninitializedDatastoreBehavior === 'queue' ? { maxQueueSize: rest.maxQueueSize } : undefined),
     };
@@ -96,6 +106,7 @@ export class ChronoMongoDatastore<TaskMapping extends TaskMappingBase>
 
     await ensureIndexes(database.collection(this.config.collectionName), {
       expireAfterSeconds: this.config.completedDocumentTTLSeconds,
+      disableAutoIndexDrop: this.config.disableAutoIndexDrop,
     });
 
     this.database = database;
@@ -225,6 +236,7 @@ export class ChronoMongoDatastore<TaskMapping extends TaskMappingBase>
     const task = await collection.findOneAndUpdate(
       {
         kind: input.kind,
+        status: { $in: [TaskStatus.PENDING, TaskStatus.CLAIMED] },
         scheduledAt: { $lte: now },
         $or: [
           { status: TaskStatus.PENDING },
@@ -239,7 +251,6 @@ export class ChronoMongoDatastore<TaskMapping extends TaskMappingBase>
       { $set: { status: TaskStatus.CLAIMED, claimedAt: now } },
       {
         sort: { priority: -1, scheduledAt: 1 },
-        // hint: IndexNames.CLAIM_DOCUMENT_INDEX as unknown as Document,
         returnDocument: 'after',
       },
     );

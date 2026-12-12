@@ -4,6 +4,7 @@ import { type Collection, MongoClient, ObjectId } from 'mongodb';
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vitest } from 'vitest';
 
 import { ChronoMongoDatastore, type TaskDocument } from '../../src/chrono-mongo-datastore';
+import { IndexNames } from '../../src/mongo-indexes';
 import { DB_NAME } from '../database-setup';
 
 type TaskMapping = {
@@ -46,6 +47,62 @@ describe('ChronoMongoDatastore', () => {
       await expect(() => dataStore.initialize(mongoClient.db(DB_NAME))).rejects.toThrow(
         'Database connection already set',
       );
+    });
+
+    test('should drop unexpected chrono-* indexes by default', async () => {
+      const db = mongoClient.db(DB_NAME);
+      const collectionName = 'test_tasks_default_index_drop';
+      const testCollection = db.collection(collectionName);
+      await testCollection.drop().catch(() => undefined);
+
+      try {
+        await testCollection.createIndex(
+          { kind: 1, status: 1, scheduledAt: 1, priority: -1, claimedAt: 1 },
+          { name: 'chrono-claim-document-index' },
+        );
+
+        const store = new ChronoMongoDatastore<TaskMapping>({ collectionName });
+        await store.initialize(db);
+
+        const indexes = await testCollection.listIndexes().toArray();
+        const indexNames = indexes.map((index) => index.name);
+
+        expect(indexNames).toContain(IndexNames.CLAIM_DOCUMENT_INDEX);
+        expect(indexNames).not.toContain('chrono-claim-document-index');
+      } finally {
+        await testCollection.drop().catch(() => undefined);
+      }
+    });
+
+    test('should preserve unexpected chrono-* indexes and warn when disableAutoIndexDrop is true', async () => {
+      const db = mongoClient.db(DB_NAME);
+      const collectionName = 'test_tasks_disable_auto_index_drop';
+      const testCollection = db.collection(collectionName);
+      await testCollection.drop().catch(() => undefined);
+      const warnSpy = vitest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+      try {
+        await testCollection.createIndex(
+          { kind: 1, status: 1, scheduledAt: 1, priority: -1, claimedAt: 1 },
+          { name: 'chrono-claim-document-index' },
+        );
+
+        const store = new ChronoMongoDatastore<TaskMapping>({
+          collectionName,
+          disableAutoIndexDrop: true,
+        });
+        await store.initialize(db);
+
+        const indexes = await testCollection.listIndexes().toArray();
+        const indexNames = indexes.map((index) => index.name);
+
+        expect(indexNames).toContain(IndexNames.CLAIM_DOCUMENT_INDEX);
+        expect(indexNames).toContain('chrono-claim-document-index');
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('chrono-claim-document-index'));
+      } finally {
+        warnSpy.mockRestore();
+        await testCollection.drop().catch(() => undefined);
+      }
     });
   });
 
