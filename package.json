@@ -29,14 +29,14 @@
     "publish:alpha": "pnpm i && pnpm build && pnpm publish -r --tag alpha"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.9",
+    "@biomejs/biome": "^2.6.10",
     "@faker-js/faker": "^10.6.0",
-    "@types/node": "^22.20.7",
+    "@types/node": "^22.20.8",
     "fishery": "^2.4.0",
     "husky": "^9.1.7",
-    "lint-staged": "^17.6.2",
+    "lint-staged": "^17.7.0",
     "rimraf": "^6.1.4",
-    "tsdown": "^0.23.7",
+    "tsdown": "^0.23.10",
     "typescript": "^6.0.3",
     "vitest": "^5.1.2",
     "vitest-mock-extended": "^6.0.1"
