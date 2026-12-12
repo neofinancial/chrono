@@ -7,12 +7,13 @@ Each task gets a seeded random delay. A configurable percentage fails once befor
 claiming, concurrency, retries, and completion. The process exits non-zero if counts or task outcomes do
 not match expectations.
 
-It also runs two deterministic regression scenarios:
+It also runs deterministic regression and multi-kind scenarios:
 
 - repeated schedules with the same idempotency key must create one task and one handler effect
 - ready tasks must execute in descending priority order
+- a shared multi-kind processor must claim and dispatch tasks across multiple task kinds with retries and exact per-kind routing
 
-The scenarios guard the `Chrono.scheduleTask` passthrough of `idempotencyKey` and `priority` to the datastore.
+The scenarios guard `Chrono.scheduleTask` passthrough of `idempotencyKey` and `priority` to the datastore, as well as multi-kind `registerTaskHandler({ handlers })` and `$in` datastore claiming.
 
 ## Scenarios
 
@@ -22,12 +23,14 @@ Pass a scenario name after the image. Omitting it defaults to `all`.
 docker run --rm --network none chrono-load-tester load
 docker run --rm --network none chrono-load-tester idempotency
 docker run --rm --network none chrono-load-tester priority
+docker run --rm --network none chrono-load-tester multi-kind
 docker run --rm --network none chrono-load-tester all
 ```
 
 - `load` runs the seeded concurrent workload with injected transient failures
 - `idempotency` schedules each key repeatedly and verifies one task and one handler effect
 - `priority` verifies that ready tasks are claimed in descending priority order
+- `multi-kind` runs the seeded concurrent workload across three task kinds on a single shared multi-kind processor per worker and verifies per-kind routing and completion counts
 - `all` runs every scenario
 
 ## Run in Docker

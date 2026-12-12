@@ -17,6 +17,7 @@ This is a monorepo containing the core library and datastore implementations:
 ## Highlights
 
 - **Type-safe** -- strongly typed tasks, handlers, and plugin APIs
+- **Multi-kind processors** -- claim and dispatch multiple task kinds from a single processor polling loop
 - **Datastore agnostic** -- bring your own storage backend
 - **Configurable retries** -- none, fixed, linear, and exponential backoff with jitter
 - **Plugin system** -- extend Chrono with plugins that hook into lifecycle events
@@ -30,15 +31,20 @@ import { ChronoMemoryDatastore } from "@neofinancial/chrono-memory-datastore";
 
 type TaskMapping = {
   "send-email": { to: string; subject: string; body: string };
+  "send-sms": { phone: string; message: string };
 };
 
 const datastore = new ChronoMemoryDatastore<TaskMapping, undefined>();
 const chrono = new Chrono<TaskMapping, undefined>(datastore);
 
 chrono.registerTaskHandler({
-  kind: "send-email",
-  handler: async (task) => {
-    console.log(`Sending email to ${task.data.to}`);
+  handlers: {
+    "send-email": async (task) => {
+      console.log(`Sending email to ${task.data.to}`);
+    },
+    "send-sms": async (task) => {
+      console.log(`Sending SMS to ${task.data.phone}`);
+    },
   },
 });
 

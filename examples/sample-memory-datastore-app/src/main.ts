@@ -19,22 +19,14 @@ type TaskMapping = {
  * `scheduleTask()`, which keeps the type covariant in TaskMapping.
  */
 function registerHandlers(registrar: ChronoHandlerRegistrar<TaskMapping>) {
-  const processor1 = registrar.registerTaskHandler({
-    kind: 'async-messaging',
-    handler: async (task) => {
-      console.log('async-messaging task handler:', task);
-    },
-    backoffStrategyOptions: {
-      type: 'linear',
-      incrementMs: 100,
-      baseDelayMs: 100,
-    },
-  });
-
-  const processor2 = registrar.registerTaskHandler({
-    kind: 'send-email',
-    handler: async (task) => {
-      console.log('send-email task handler:', task);
+  return registrar.registerTaskHandler({
+    handlers: {
+      'async-messaging': async (task) => {
+        console.log('async-messaging task handler:', task);
+      },
+      'send-email': async (task) => {
+        console.log('send-email task handler:', task);
+      },
     },
     processorConfiguration: { type: 'simple' },
     backoffStrategyOptions: {
@@ -44,8 +36,6 @@ function registerHandlers(registrar: ChronoHandlerRegistrar<TaskMapping>) {
       jitter: 'full',
     },
   });
-
-  return { processor1, processor2 };
 }
 
 /**
@@ -80,18 +70,23 @@ async function main() {
 
   // Chrono satisfies both ChronoHandlerRegistrar and ChronoTaskScheduler,
   // so it can be passed directly to narrowly-typed functions.
-  const { processor1, processor2 } = registerHandlers(chrono);
+  const processor = registerHandlers(chrono);
 
-  const taskCompletions = [
-    new Promise((resolve) => processor1.once(ProcessorEvents.TASK_COMPLETED, resolve)),
-    new Promise((resolve) => processor2.once(ProcessorEvents.TASK_COMPLETED, resolve)),
-  ];
+  const completedKinds = new Set<keyof TaskMapping>();
+  const allTasksCompleted = new Promise<void>((resolve) => {
+    processor.on(ProcessorEvents.TASK_COMPLETED, ({ task }) => {
+      completedKinds.add(task.kind);
+      if (completedKinds.size === 2) {
+        resolve();
+      }
+    });
+  });
 
   await chrono.start();
 
   await scheduleTasks(chrono);
 
-  await Promise.all(taskCompletions);
+  await allTasksCompleted;
 
   console.log('stopping the Chrono instance...');
 

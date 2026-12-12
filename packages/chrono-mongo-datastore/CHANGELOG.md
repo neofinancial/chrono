@@ -4,6 +4,25 @@ All notable changes to `@neofinancial/chrono-mongo-datastore` are documented in 
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This package uses [Semantic Versioning](https://semver.org/). While the major version is `0`, breaking changes ship in minor releases.
 
+## [0.9.0] - 2026-12-11
+
+### Breaking changes
+
+- Minimum supported Node.js version is now `>= 22.22.1`.
+
+### Added
+
+- Support for multi-kind task claiming via `claim({ kinds, ... })` using `$in` queries for shared multi-kind processors.
+- `disableAutoIndexDrop` option on `ChronoMongoDatastoreConfig` (default `false`) to preserve unrecognized `chrono-*` indexes and log a warning instead of dropping them during `initialize()`.
+
+### Changed
+
+- Replaced the legacy claim index (`chrono-claim-document-index`) with a partial ESR-ordered compound index (`chrono-claim-document-v2-index`) scoped to `PENDING` and `CLAIMED` documents. During `initialize()`, unrecognized `chrono-*` indexes are automatically dropped after creating expected indexes unless `disableAutoIndexDrop: true` is set.
+
+### Deprecated
+
+- Single-kind `claim({ kind, ... })` input in favor of multi-kind `claim({ kinds, ... })`.
+
 ## [0.8.0] - 2026-12-07
 
 ### Breaking changes
