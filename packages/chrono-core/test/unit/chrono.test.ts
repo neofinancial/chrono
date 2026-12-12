@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vitest } from 'vitest';
 import { mock } from 'vitest-mock-extended';
 
-import { Chrono } from '../../src/chrono';
+import { Chrono, type ChronoHandlerRegistrar } from '../../src/chrono';
 import type { Datastore } from '../../src/datastore';
 import type { ChronoPlugin } from '../../src/plugins';
 import { SimpleProcessor } from '../../src/processors/simple-processor';
@@ -9,8 +9,11 @@ import { defineTaskFactory } from '../factories/task.factory';
 
 describe('Chrono', () => {
   type TaskData = { someField: number };
+  type SecondaryTaskData = { label: string };
   type TaskMapping = {
     'send-test-task': TaskData;
+    'send-secondary-task': SecondaryTaskData;
+    'send-third-task': { flag: boolean };
   };
   type DatastoreOptions = Record<string, unknown>;
 
@@ -168,6 +171,109 @@ describe('Chrono', () => {
       });
 
       expect(result).toBeInstanceOf(SimpleProcessor);
+    });
+
+    test('registers multiple task kinds on a single shared processor', () => {
+      const result = chrono.registerTaskHandler({
+        handlers: {
+          'send-test-task': async (task) => {
+            const _value: number = task.data.someField;
+            void _value;
+          },
+          'send-secondary-task': async (task) => {
+            const _label: string = task.data.label;
+            void _label;
+          },
+        },
+      });
+
+      result.on('taskCompleted', ({ task }) => {
+        if (task.kind === 'send-test-task') {
+          const _value: number = task.data.someField;
+          void _value;
+        } else {
+          const _label: string = task.data.label;
+          void _label;
+        }
+      });
+
+      expect(result).toBeInstanceOf(SimpleProcessor);
+    });
+
+    test('throws when handlers map is empty', () => {
+      expect(() =>
+        chrono.registerTaskHandler<never>({
+          handlers: {},
+        }),
+      ).toThrow('At least one task kind must be provided');
+    });
+
+    test('throws when registering a multi-kind processor with an already-registered kind without partial registration', () => {
+      chrono.registerTaskHandler({
+        handlers: {
+          'send-secondary-task': vitest.fn(),
+        },
+      });
+
+      expect(() =>
+        chrono.registerTaskHandler({
+          handlers: {
+            'send-test-task': vitest.fn(),
+            'send-secondary-task': vitest.fn(),
+          },
+        }),
+      ).toThrow('Handler for task kind already exists');
+
+      // Ensure 'send-test-task' was not partially registered
+      expect(() =>
+        chrono.registerTaskHandler({
+          handlers: {
+            'send-test-task': vitest.fn(),
+          },
+        }),
+      ).not.toThrow();
+    });
+
+    test('starts and stops a shared multi-kind processor only once', async () => {
+      const startSpy = vitest.spyOn(SimpleProcessor.prototype, 'start').mockResolvedValue(undefined);
+      const stopSpy = vitest.spyOn(SimpleProcessor.prototype, 'stop').mockResolvedValue(undefined);
+
+      chrono.registerTaskHandler({
+        handlers: {
+          'send-test-task': vitest.fn(),
+          'send-secondary-task': vitest.fn(),
+        },
+      });
+
+      await chrono.start();
+      await chrono.stop();
+
+      expect(startSpy).toHaveBeenCalledTimes(1);
+      expect(stopSpy).toHaveBeenCalledTimes(1);
+    });
+
+    test('preserves ChronoHandlerRegistrar covariance for multi-kind registration', () => {
+      type NarrowMapping = {
+        'send-test-task': TaskData;
+        'send-secondary-task': SecondaryTaskData;
+      };
+
+      const registerSubset = (registrar: ChronoHandlerRegistrar<NarrowMapping>) =>
+        registrar.registerTaskHandler({
+          handlers: {
+            'send-test-task': async (task) => {
+              const _value: number = task.data.someField;
+              void _value;
+            },
+            'send-secondary-task': async (task) => {
+              const _label: string = task.data.label;
+              void _label;
+            },
+          },
+        });
+
+      const processor = registerSubset(chrono);
+      expect(processor).toBeInstanceOf(SimpleProcessor);
     });
   });
 

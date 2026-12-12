@@ -6,6 +6,7 @@ import type {
   DeleteOptions,
   ScheduleInput,
   Task,
+  TaskForMapping,
   TaskMappingBase,
 } from '@neofinancial/chrono';
 
@@ -38,10 +39,10 @@ export class TimedDatastore<TaskMapping extends TaskMappingBase, DatastoreOption
 
   async claim<TaskKind extends Extract<keyof TaskMapping, string>>(
     input: ClaimTaskInput<TaskKind>,
-  ): Promise<Task<TaskKind, TaskMapping[TaskKind]> | undefined> {
+  ): Promise<TaskForMapping<TaskMapping, TaskKind> | undefined> {
     const startedAt = performance.now();
     try {
-      const task = await this.delegate.claim(input);
+      const task = 'kinds' in input ? await this.delegate.claim(input) : await this.delegate.claim(input);
       this.metrics.record(task ? 'datastore.claim.hit' : 'datastore.claim.miss', performance.now() - startedAt);
       return task;
     } catch (error) {
@@ -53,15 +54,15 @@ export class TimedDatastore<TaskMapping extends TaskMappingBase, DatastoreOption
   retry<TaskKind extends keyof TaskMapping>(
     taskId: string,
     retryAt: Date,
-  ): Promise<Task<TaskKind, TaskMapping[TaskKind]>> {
+  ): Promise<TaskForMapping<TaskMapping, TaskKind>> {
     return this.metrics.measure('datastore.retry', () => this.delegate.retry<TaskKind>(taskId, retryAt));
   }
 
-  complete<TaskKind extends keyof TaskMapping>(taskId: string): Promise<Task<TaskKind, TaskMapping[TaskKind]>> {
+  complete<TaskKind extends keyof TaskMapping>(taskId: string): Promise<TaskForMapping<TaskMapping, TaskKind>> {
     return this.metrics.measure('datastore.complete', () => this.delegate.complete<TaskKind>(taskId));
   }
 
-  fail<TaskKind extends keyof TaskMapping>(taskId: string): Promise<Task<TaskKind, TaskMapping[TaskKind]>> {
+  fail<TaskKind extends keyof TaskMapping>(taskId: string): Promise<TaskForMapping<TaskMapping, TaskKind>> {
     return this.metrics.measure('datastore.fail', () => this.delegate.fail<TaskKind>(taskId));
   }
 }
