@@ -181,6 +181,7 @@ chrono.registerTaskHandler({
   processorConfiguration: {
     maxConcurrency: 5,
     claimIntervalMs: 100,
+    claimStaleTimeoutMs: 40_000,
     taskHandlerTimeoutMs: 30_000,
     taskHandlerMaxRetries: 10,
   },
@@ -196,6 +197,7 @@ chrono.registerTaskHandler({
   },
   processorConfiguration: {
     maxConcurrency: 1,
+    claimStaleTimeoutMs: 70_000,
     taskHandlerTimeoutMs: 60_000,
   },
 });
