@@ -86,7 +86,7 @@ export async function ensureIndexes(collection: Collection, options: IndexDefini
       }
     } else {
       console.warn(
-        `Unexpected non-chrono index "${index.name}" found on collection "${collection.collectionName}". Skipping automatic removal.`,
+        `Non-chrono index "${index.name}" found on collection "${collection.collectionName}". Chrono does not manage externally created indexes; skipping automatic removal.`,
       );
     }
   }
