@@ -12,7 +12,7 @@ Monorepo for `@neofinancial/chrono`, a type-safe, datastore-agnostic TypeScript 
 | `packages/chrono-core` | `@neofinancial/chrono` | Core `Chrono`, `Datastore` contract, processors, backoff, events, plugins |
 | `packages/chrono-mongo-datastore` | `@neofinancial/chrono-mongo-datastore` | Production MongoDB datastore, indexes, TTL, session forwarding |
 | `packages/chrono-memory-datastore` | `@neofinancial/chrono-memory-datastore` | Private in-memory datastore for dev/examples |
-| `utils/chrono-load-tester` | `chrono-load-tester` | Dockerized MongoDB load/correctness harness (`load`, `idempotency`, `priority`) |
+| `utils/chrono-load-tester` | `chrono-load-tester` | Dockerized MongoDB load/correctness harness (`load`, `idempotency`, `priority`, `multi-kind`) |
 | `examples/sample-memory-datastore-app` | `sample-mongo-datastore-app` | Minimal runnable example app |
 
 ## Commands
