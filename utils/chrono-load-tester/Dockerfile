@@ -11,6 +11,7 @@ COPY . .
 RUN pnpm install --frozen-lockfile --ignore-scripts
 RUN pnpm --filter @neofinancial/chrono build \
   && pnpm --filter @neofinancial/chrono-mongo-datastore build \
+  && pnpm --filter @neofinancial/chrono-postgres-datastore build \
   && pnpm --filter chrono-load-tester build
 
 FROM mongo:8.0

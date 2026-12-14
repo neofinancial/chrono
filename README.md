@@ -12,6 +12,7 @@ This is a monorepo containing the core library and datastore implementations:
 | ------------------------------------------------------------------------- | ----------------------------------------------- |
 | [@neofinancial/chrono](packages/chrono-core)                              | Core task scheduling and processing engine      |
 | [@neofinancial/chrono-mongo-datastore](packages/chrono-mongo-datastore)   | MongoDB datastore for persistent task storage   |
+| [@neofinancial/chrono-postgres-datastore](packages/chrono-postgres-datastore) | PostgreSQL datastore for persistent task storage |
 | [@neofinancial/chrono-memory-datastore](packages/chrono-memory-datastore) | In-memory datastore for development and testing |
 
 ## Highlights
@@ -57,13 +58,13 @@ For MongoDB usage, see the [@neofinancial/chrono-mongo-datastore README](package
 
 ## Utilities
 
-The [Chrono load tester](utils/chrono-load-tester) runs a seeded concurrent workload against the current
-Chrono and MongoDB datastore packages. Its self-contained image starts MongoDB and requires no external
-services at runtime.
+The [Chrono load tester](utils/chrono-load-tester) runs seeded concurrent and deterministic contract
+scenarios against the MongoDB and PostgreSQL datastores. Each self-contained image starts its database and
+requires no external services at runtime.
 
 ```sh
-docker build -f utils/chrono-load-tester/Dockerfile -t chrono-load-tester .
-docker run --rm --network none chrono-load-tester load
+docker build -f utils/chrono-load-tester/Dockerfile.postgres -t chrono-load-tester-postgres .
+docker run --rm --network none chrono-load-tester-postgres all
 ```
 
 See the [load tester README](utils/chrono-load-tester/README.md) for selectable scenarios, percentile metrics,
