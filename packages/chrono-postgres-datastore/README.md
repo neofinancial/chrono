@@ -43,9 +43,14 @@ await datastore.initialize(pool);
 const chrono = new Chrono<TaskMapping, PostgresDatastoreOptions>(datastore);
 ```
 
-`MIGRATION_UP_SQL`, `MIGRATION_DOWN_SQL`, `migrateUp`, and `migrateDown` are exported. Applications own
-migration execution and pool shutdown. `MIGRATION_UP_SQL` bootstraps a fresh schema; running it again
-does not upgrade an existing table. Apply any future schema changes through versioned migrations.
+Applications own migration execution and pool shutdown. Use `MIGRATION_UP_SQL` or `migrateUp` for
+a fresh schema. For a table created by the alpha releases, apply `MIGRATION_STATUS_ENUM_SQL` once
+in a migration transaction before deploying this version. It converts the existing `status` column
+in place; invalid legacy status values abort the migration. The conversion takes an exclusive table
+lock, so plan for writes and reads to be blocked while it runs.
+
+`MIGRATION_DOWN_SQL` and `migrateDown` drop the task table and enum; they do not downgrade a live
+alpha upgrade. Apply future schema changes through versioned migrations instead of rerunning bootstrap.
 
 ## Configuration
 

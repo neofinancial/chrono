@@ -3,7 +3,7 @@ import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { ChronoPostgresDatastore } from '../src/chrono-postgres-datastore';
-import { MIGRATION_DOWN_SQL, MIGRATION_UP_SQL } from '../src/migration';
+import { MIGRATION_DOWN_SQL, MIGRATION_STATUS_ENUM_SQL, MIGRATION_UP_SQL } from '../src/migration';
 import { CLEANUP_QUERY } from '../src/queries';
 import type { ChronoTaskRow } from '../src/types';
 
@@ -178,17 +178,13 @@ describe.skipIf(!DATABASE_URL)('ChronoPostgresDatastore', () => {
       }
     });
 
-    test('rejects an invalid status read from PostgreSQL', async () => {
-      const input = {
-        kind: 'test' as const,
-        data: { value: 'original' },
-        when: new Date(),
-        idempotencyKey: 'invalid-status',
-      };
-      const task = await dataStore.schedule(input);
-      await pool.query('UPDATE chrono_tasks SET status = $1 WHERE id = $2', ['INVALID', task.id]);
-
-      await expect(dataStore.schedule(input)).rejects.toThrow('Unknown Chrono task status: INVALID');
+    test('PostgreSQL rejects invalid status writes', async () => {
+      const task = await dataStore.schedule({ kind: 'test', data: { value: 'original' }, when: new Date() });
+      await expect(
+        pool.query('UPDATE chrono_tasks SET status = $1 WHERE id = $2', ['INVALID', task.id]),
+      ).rejects.toMatchObject({
+        code: '22P02',
+      });
     });
 
     test('uses provided client for transaction participation', async () => {
@@ -861,6 +857,37 @@ describe.skipIf(!DATABASE_URL)('ChronoPostgresDatastore', () => {
   });
 
   describe('migration', () => {
+    test('upgrades an alpha status column without changing existing tasks', async () => {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(`
+          ALTER TABLE chrono_tasks
+            ALTER COLUMN status DROP DEFAULT,
+            ALTER COLUMN status TYPE varchar(20),
+            ALTER COLUMN status SET DEFAULT 'PENDING';
+          DROP TYPE chrono_task_status;
+        `);
+        const { id } = await dataStore.schedule({
+          kind: 'test',
+          data: { value: 'alpha' },
+          when: new Date(),
+          datastoreOptions: { client },
+        });
+        await client.query('UPDATE chrono_tasks SET status = $1 WHERE id = $2', [TaskStatus.COMPLETED, id]);
+
+        await client.query(MIGRATION_STATUS_ENUM_SQL);
+        const { rows } = await client.query(
+          'SELECT status, pg_typeof(status)::text AS type FROM chrono_tasks WHERE id = $1',
+          [id],
+        );
+        expect(rows).toEqual([{ status: TaskStatus.COMPLETED, type: 'chrono_task_status' }]);
+      } finally {
+        await client.query('ROLLBACK');
+        client.release();
+      }
+    });
+
     test('MIGRATION_UP_SQL creates table and indexes', async () => {
       // Table should exist (we already ran migration in beforeAll)
       const tableResult = await pool.query(`

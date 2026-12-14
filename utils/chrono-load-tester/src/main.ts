@@ -12,6 +12,7 @@ import {
 import { ChronoMongoDatastore, type MongoDatastoreOptions } from '@neofinancial/chrono-mongo-datastore';
 import {
   ChronoPostgresDatastore,
+  MIGRATION_DOWN_SQL,
   MIGRATION_UP_SQL,
   type PostgresDatastoreOptions,
 } from '@neofinancial/chrono-postgres-datastore';
@@ -647,7 +648,7 @@ async function runPostgres(scenariosToRun: ScenarioName[], config: Config): Prom
       await rawDatastore.initialize(pool);
       await runScenarios<PostgresDatastoreOptions>('postgres', rawDatastore, scenariosToRun, config);
     } finally {
-      await pool.query(`DROP TABLE IF EXISTS ${schema}.chrono_tasks; DROP SCHEMA ${schema}`);
+      await pool.query(`${MIGRATION_DOWN_SQL}\nDROP SCHEMA ${schema}`);
     }
   } finally {
     await pool.end();

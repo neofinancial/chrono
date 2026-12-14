@@ -1,3 +1,5 @@
+import type { TaskStatus } from '@neofinancial/chrono';
+
 /**
  * Represents a row from the chrono_tasks table.
  * Uses snake_case to match database column names.
@@ -5,7 +7,7 @@
 export type ChronoTaskRow = {
   id: string;
   kind: string;
-  status: string;
+  status: TaskStatus;
   data: unknown;
   priority: number | null;
   idempotency_key: string | null;

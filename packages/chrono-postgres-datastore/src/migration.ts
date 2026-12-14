@@ -1,14 +1,24 @@
 import type { PoolClient } from 'pg';
 
+const CREATE_STATUS_TYPE_SQL = `
+DO $$
+BEGIN
+  CREATE TYPE chrono_task_status AS ENUM ('PENDING', 'CLAIMED', 'COMPLETED', 'FAILED');
+EXCEPTION WHEN duplicate_object THEN
+  NULL;
+END
+$$;
+`;
+
 /**
  * SQL to create the chrono_tasks table and indexes.
  * Can be used directly in a migration or executed via migrateUp().
  */
-export const MIGRATION_UP_SQL = `
+export const MIGRATION_UP_SQL: string = `${CREATE_STATUS_TYPE_SQL}
 CREATE TABLE IF NOT EXISTS chrono_tasks (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   kind varchar(255) NOT NULL,
-  status varchar(20) NOT NULL DEFAULT 'PENDING',
+  status chrono_task_status NOT NULL DEFAULT 'PENDING',
   data jsonb NOT NULL,
   priority integer DEFAULT 0,
   idempotency_key varchar(255),
@@ -34,6 +44,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_chrono_tasks_idempotency
 `;
 
 /**
+ * One-time upgrade for tables created by pre-enum alpha releases.
+ * Run in a migration transaction. Invalid legacy statuses cause the upgrade to fail.
+ */
+export const MIGRATION_STATUS_ENUM_SQL: string = `${CREATE_STATUS_TYPE_SQL}
+ALTER TABLE chrono_tasks
+  ALTER COLUMN status DROP DEFAULT,
+  ALTER COLUMN status TYPE chrono_task_status USING status::text::chrono_task_status,
+  ALTER COLUMN status SET DEFAULT 'PENDING';
+`;
+
+/**
  * SQL to drop the chrono_tasks table and indexes.
  * Can be used directly in a migration or executed via migrateDown().
  */
@@ -42,6 +63,7 @@ DROP INDEX IF EXISTS idx_chrono_tasks_idempotency;
 DROP INDEX IF EXISTS idx_chrono_tasks_cleanup;
 DROP INDEX IF EXISTS idx_chrono_tasks_claim;
 DROP TABLE IF EXISTS chrono_tasks;
+DROP TYPE IF EXISTS chrono_task_status;
 `;
 
 /**

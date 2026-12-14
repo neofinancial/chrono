@@ -59,18 +59,6 @@ export type PostgresDatastoreOptions = {
 type ResolvedConfig = Required<Omit<ChronoPostgresDatastoreConfig, 'onCleanupError'>> &
   Pick<ChronoPostgresDatastoreConfig, 'onCleanupError'>;
 
-function parseStatus(status: string): TaskStatus {
-  switch (status) {
-    case TaskStatus.PENDING:
-    case TaskStatus.CLAIMED:
-    case TaskStatus.COMPLETED:
-    case TaskStatus.FAILED:
-      return status;
-    default:
-      throw new Error(`Unknown Chrono task status: ${status}`);
-  }
-}
-
 export class ChronoPostgresDatastore<TaskMapping extends TaskMappingBase>
   implements Datastore<TaskMapping, PostgresDatastoreOptions>
 {
@@ -315,7 +303,7 @@ export class ChronoPostgresDatastore<TaskMapping extends TaskMappingBase>
     return {
       id: row.id,
       kind,
-      status: parseStatus(row.status),
+      status: row.status,
       // TaskMapping is erased at runtime. Stored JSON must match the application's task payload contract.
       data: row.data as TaskMapping[TaskKind],
       priority: row.priority ?? undefined,
